@@ -1,0 +1,1160 @@
+'use client';
+
+import { useState, useEffect, useCallback } from 'react';
+import type { User } from '@supabase/supabase-js';
+import {
+  AvoidCondition,
+  IntakeChecklistMap,
+  IntakeTiming,
+  MealRelation,
+  MedGuideStoreData,
+  MedicationItem,
+  PillColor,
+  PillShape,
+  Prescription,
+  Profile,
+} from '@/types/medication';
+import type { Json } from '@/types/database';
+import { createInitialSampleData } from '@/lib/sampleData';
+import { addDaysToDateString, getTodayDateString } from '@/lib/dateCalc';
+import { createClient, isSupabaseConfigured } from '@/lib/supabase/client';
+
+const LEGACY_STORAGE_KEY = 'med_guide_store_v1';
+const ACTIVE_PROFILE_KEY = 'med_guide_active_profile_v1';
+const LOCAL_MIGRATION_DISMISSED_KEY = 'med_guide_local_migration_dismissed_v1';
+
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isUuid(value?: string | null): value is string {
+  return Boolean(value && UUID_REGEX.test(value));
+}
+
+function generateUuid(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+const VALID_PILL_SHAPES: PillShape[] = [
+  'round',
+  'oval',
+  'capsule',
+  'oblong',
+  'powder',
+  'liquid',
+  'patch',
+  'other',
+];
+
+const VALID_PILL_COLORS: PillColor[] = [
+  'white',
+  'yellow',
+  'orange',
+  'pink',
+  'red',
+  'green',
+  'blue',
+  'purple',
+  'brown',
+  'gray',
+];
+
+function sanitizePillShape(value?: string | null): PillShape {
+  return VALID_PILL_SHAPES.includes(value as PillShape)
+    ? (value as PillShape)
+    : 'round';
+}
+
+function sanitizePillColor(value?: string | null): PillColor {
+  return VALID_PILL_COLORS.includes(value as PillColor)
+    ? (value as PillColor)
+    : 'white';
+}
+
+function sanitizeAvoidConditions(value: unknown): AvoidCondition[] {
+  if (!Array.isArray(value)) return [];
+  const validCategories = ['alcohol', 'smoking', 'food', 'activity', 'medical'];
+  return value
+    .filter(
+      (item): item is Record<string, unknown> =>
+        Boolean(item && typeof item === 'object')
+    )
+    .map((item) => ({
+      category: validCategories.includes(String(item.category))
+        ? (String(item.category) as AvoidCondition['category'])
+        : 'food',
+      label: String(item.label || '').trim(),
+      reason: String(item.reason || '').trim(),
+    }))
+    .filter((item) => item.label.length > 0);
+}
+
+function readLegacyLocalData(): MedGuideStoreData | null {
+  try {
+    const raw = window.localStorage.getItem(LEGACY_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as MedGuideStoreData;
+    if (
+      parsed &&
+      Array.isArray(parsed.profiles) &&
+      Array.isArray(parsed.prescriptions) &&
+      parsed.prescriptions.length > 0
+    ) {
+      return parsed;
+    }
+  } catch {
+    // ignore malformed local data
+  }
+  return null;
+}
+
+export function useMedStorage() {
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [store, setStore] = useState<MedGuideStoreData | null>(null);
+  const [isLoaded, setIsLoaded] = useState(false);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [hasLegacyLocalData, setHasLegacyLocalData] = useState(false);
+
+  const fetchUserData = useCallback(async (userId: string) => {
+    const supabase = createClient();
+    setSyncError(null);
+
+    const [profilesRes, prescriptionsRes, medicationsRes, logsRes] =
+      await Promise.all([
+        supabase
+          .from('profiles')
+          .select('*')
+          .eq('user_id', userId)
+          .order('created_at', { ascending: true }),
+        supabase
+          .from('prescriptions')
+          .select('*')
+          .eq('user_id', userId)
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('medications')
+          .select('*')
+          .eq('user_id', userId)
+          .order('sort_order', { ascending: true }),
+        supabase
+          .from('intake_logs')
+          .select('*')
+          .eq('user_id', userId),
+      ]);
+
+    if (profilesRes.error) throw profilesRes.error;
+    if (prescriptionsRes.error) throw prescriptionsRes.error;
+    if (medicationsRes.error) throw medicationsRes.error;
+    if (logsRes.error) throw logsRes.error;
+
+    let profileRows = profilesRes.data ?? [];
+
+    // 신규 계정에 프로필이 없으면 기본 '본인' 프로필 자동 생성
+    if (profileRows.length === 0) {
+      const { data: created, error: createErr } = await supabase
+        .from('profiles')
+        .insert({
+          user_id: userId,
+          name: '본인',
+          relation: '본인',
+          color: 'emerald',
+        })
+        .select('*')
+        .single();
+      if (createErr) throw createErr;
+      profileRows = [created];
+    }
+
+    const profiles: Profile[] = profileRows.map((p) => ({
+      id: p.id,
+      name: p.name,
+      relation: p.relation,
+      color: p.color,
+      birthYear: p.birth_year ?? undefined,
+      note: p.note ?? undefined,
+    }));
+
+    const medsByRxId = new Map<string, MedicationItem[]>();
+    for (const m of medicationsRes.data ?? []) {
+      const list = medsByRxId.get(m.prescription_id) ?? [];
+      list.push({
+        id: m.id,
+        name: m.name,
+        category: m.category,
+        dosage: m.dosage,
+        timings: (m.timings as IntakeTiming[]) || ['morning'],
+        mealRelation: (m.meal_relation as MealRelation) || 'after_30m',
+        description: m.description,
+        precautions: m.precautions,
+        pillAppearance: m.pill_appearance ?? undefined,
+        pillShape: sanitizePillShape(m.pill_shape),
+        pillColor: sanitizePillColor(m.pill_color),
+        pillImprint: m.pill_imprint ?? undefined,
+        avoidConditions: sanitizeAvoidConditions(m.avoid_conditions),
+      });
+      medsByRxId.set(m.prescription_id, list);
+    }
+
+    const prescriptions: Prescription[] = (prescriptionsRes.data ?? []).map(
+      (rx) => ({
+        id: rx.id,
+        profileId: rx.profile_id,
+        title: rx.title,
+        hospitalName: rx.hospital_name,
+        pharmacyName: rx.pharmacy_name,
+        prescribedDate: rx.prescribed_date,
+        totalDays: rx.total_days,
+        nextVisitDate: rx.next_visit_date ?? undefined,
+        alertLeadDays: rx.alert_lead_days,
+        status: rx.status === 'completed' ? 'completed' : 'active',
+        isHidden: Boolean(rx.is_hidden),
+        memo: rx.memo ?? undefined,
+        medications: medsByRxId.get(rx.id) ?? [],
+        createdAt: rx.created_at,
+      })
+    );
+
+    const intakeChecklist: IntakeChecklistMap = {};
+    for (const log of logsRes.data ?? []) {
+      const key = `${log.intake_date}__${log.prescription_id}__${log.medication_id}__${log.timing}`;
+      intakeChecklist[key] = true;
+    }
+
+    let preferredProfileId = profiles[0].id;
+    try {
+      const savedActive = window.localStorage.getItem(ACTIVE_PROFILE_KEY);
+      if (savedActive && profiles.some((p) => p.id === savedActive)) {
+        preferredProfileId = savedActive;
+      }
+    } catch {
+      // ignore storage errors
+    }
+
+    setStore({
+      profiles,
+      activeProfileId: preferredProfileId,
+      prescriptions,
+      intakeChecklist,
+    });
+    setIsLoaded(true);
+
+    // 기존 localStorage 데이터 존재 여부 확인 (처방이 0건이거나 미해제 시 이관 안내)
+    try {
+      const dismissed =
+        window.localStorage.getItem(LOCAL_MIGRATION_DISMISSED_KEY) === 'true';
+      setHasLegacyLocalData(!dismissed && Boolean(readLegacyLocalData()));
+    } catch {
+      setHasLegacyLocalData(false);
+    }
+  }, []);
+
+  // 인증 상태 구독 및 초기 데이터 로드
+  useEffect(() => {
+    if (!isSupabaseConfigured()) {
+      setSyncError('Supabase 환경변수가 설정되지 않았습니다.');
+      setAuthReady(true);
+      setIsLoaded(true);
+      return;
+    }
+
+    let active = true;
+    const supabase = createClient();
+
+    const init = async () => {
+      try {
+        const {
+          data: { user: currentUser },
+        } = await supabase.auth.getUser();
+        if (!active) return;
+
+        setUser(currentUser);
+        setAuthReady(true);
+
+        if (currentUser) {
+          await fetchUserData(currentUser.id);
+        } else {
+          setStore(null);
+          setIsLoaded(true);
+        }
+      } catch (err: unknown) {
+        if (!active) return;
+        setSyncError(
+          err instanceof Error
+            ? err.message
+            : '데이터를 불러오는 중 오류가 발생했습니다.'
+        );
+        setAuthReady(true);
+        setIsLoaded(true);
+      }
+    };
+
+    init();
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!active) return;
+      const nextUser = session?.user ?? null;
+      setUser(nextUser);
+      setAuthReady(true);
+
+      if (nextUser) {
+        setIsLoaded(false);
+        fetchUserData(nextUser.id).catch((err: unknown) => {
+          if (!active) return;
+          setSyncError(
+            err instanceof Error
+              ? err.message
+              : '데이터 동기화 중 오류가 발생했습니다.'
+          );
+          setIsLoaded(true);
+        });
+      } else {
+        setStore(null);
+        setIsLoaded(true);
+      }
+    });
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, [fetchUserData]);
+
+  const setActiveProfile = useCallback(
+    (profileId: string) => {
+      setStore((prev) => (prev ? { ...prev, activeProfileId: profileId } : prev));
+      try {
+        window.localStorage.setItem(ACTIVE_PROFILE_KEY, profileId);
+      } catch {
+        // ignore storage errors
+      }
+    },
+    []
+  );
+
+  const addProfile = useCallback(
+    async (name: string, relation: string, color: string, note?: string) => {
+      if (!user) return;
+      setIsSyncing(true);
+      setSyncError(null);
+      try {
+        const supabase = createClient();
+        const { data, error } = await supabase
+          .from('profiles')
+          .insert({
+            user_id: user.id,
+            name: name.trim(),
+            relation: relation.trim() || '가족',
+            color: color || 'emerald',
+            note: note?.trim() || null,
+          })
+          .select('*')
+          .single();
+
+        if (error) throw error;
+
+        const created: Profile = {
+          id: data.id,
+          name: data.name,
+          relation: data.relation,
+          color: data.color,
+          birthYear: data.birth_year ?? undefined,
+          note: data.note ?? undefined,
+        };
+
+        setStore((prev) =>
+          prev
+            ? {
+                ...prev,
+                profiles: [...prev.profiles, created],
+                activeProfileId: created.id,
+              }
+            : prev
+        );
+        try {
+          window.localStorage.setItem(ACTIVE_PROFILE_KEY, created.id);
+        } catch {
+          // ignore
+        }
+      } catch (err: unknown) {
+        setSyncError(
+          err instanceof Error ? err.message : '프로필 추가에 실패했습니다.'
+        );
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    [user]
+  );
+
+  const deleteProfile = useCallback(
+    async (profileId: string) => {
+      if (!user || !store || store.profiles.length <= 1) return;
+      setIsSyncing(true);
+      setSyncError(null);
+      try {
+        const supabase = createClient();
+        const { error } = await supabase
+          .from('profiles')
+          .delete()
+          .eq('id', profileId)
+          .eq('user_id', user.id);
+
+        if (error) throw error;
+
+        await fetchUserData(user.id);
+      } catch (err: unknown) {
+        setSyncError(
+          err instanceof Error ? err.message : '프로필 삭제에 실패했습니다.'
+        );
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    [user, store, fetchUserData]
+  );
+
+  const upsertPrescription = useCallback(
+    async (prescription: Prescription) => {
+      if (!user || !store) return;
+      setIsSyncing(true);
+      setSyncError(null);
+      try {
+        const supabase = createClient();
+        const existingRx = isUuid(prescription.id)
+          ? store.prescriptions.find((rx) => rx.id === prescription.id)
+          : undefined;
+
+        const rxId = existingRx ? existingRx.id : generateUuid();
+
+        const rxPayload = {
+          id: rxId,
+          user_id: user.id,
+          profile_id: prescription.profileId,
+          title: prescription.title,
+          hospital_name: prescription.hospitalName,
+          pharmacy_name: prescription.pharmacyName,
+          prescribed_date: prescription.prescribedDate,
+          total_days: prescription.totalDays,
+          next_visit_date: prescription.nextVisitDate || null,
+          alert_lead_days: prescription.alertLeadDays,
+          status: prescription.status,
+          is_hidden: Boolean(prescription.isHidden),
+          memo: prescription.memo || null,
+        };
+
+        if (existingRx) {
+          const { error: rxErr } = await supabase
+            .from('prescriptions')
+            .update(rxPayload)
+            .eq('id', rxId)
+            .eq('user_id', user.id);
+          if (rxErr) throw rxErr;
+
+          const existingMedIds = new Set(existingRx.medications.map((m) => m.id));
+          const nextMedIds = new Set<string>();
+
+          const medsToUpsert = prescription.medications.map((med, idx) => {
+            const medId =
+              isUuid(med.id) && existingMedIds.has(med.id)
+                ? med.id
+                : generateUuid();
+            nextMedIds.add(medId);
+            return {
+              id: medId,
+              user_id: user.id,
+              prescription_id: rxId,
+              name: med.name,
+              category: med.category || '',
+              dosage: med.dosage || '1정',
+              timings: med.timings.length > 0 ? med.timings : ['morning'],
+              meal_relation: med.mealRelation || 'after_30m',
+              description: med.description || '',
+              precautions: med.precautions || '',
+              pill_appearance: med.pillAppearance || null,
+              pill_shape: sanitizePillShape(med.pillShape),
+              pill_color: sanitizePillColor(med.pillColor),
+              pill_imprint: med.pillImprint?.trim() || null,
+              avoid_conditions: sanitizeAvoidConditions(
+                med.avoidConditions
+              ) as unknown as Json,
+              sort_order: idx,
+            };
+          });
+
+          const removedMedIds = existingRx.medications
+            .map((m) => m.id)
+            .filter((id) => !nextMedIds.has(id));
+
+          if (removedMedIds.length > 0) {
+            const { error: delMedErr } = await supabase
+              .from('medications')
+              .delete()
+              .in('id', removedMedIds)
+              .eq('user_id', user.id);
+            if (delMedErr) throw delMedErr;
+          }
+
+          if (medsToUpsert.length > 0) {
+            const { error: medErr } = await supabase
+              .from('medications')
+              .upsert(medsToUpsert, { onConflict: 'id' });
+            if (medErr) throw medErr;
+          }
+        } else {
+          const { error: rxErr } = await supabase
+            .from('prescriptions')
+            .insert(rxPayload);
+          if (rxErr) throw rxErr;
+
+          if (prescription.medications.length > 0) {
+            const medsToInsert = prescription.medications.map((med, idx) => ({
+              id: generateUuid(),
+              user_id: user.id,
+              prescription_id: rxId,
+              name: med.name,
+              category: med.category || '',
+              dosage: med.dosage || '1정',
+              timings: med.timings.length > 0 ? med.timings : ['morning'],
+              meal_relation: med.mealRelation || 'after_30m',
+              description: med.description || '',
+              precautions: med.precautions || '',
+              pill_appearance: med.pillAppearance || null,
+              pill_shape: sanitizePillShape(med.pillShape),
+              pill_color: sanitizePillColor(med.pillColor),
+              pill_imprint: med.pillImprint?.trim() || null,
+              avoid_conditions: sanitizeAvoidConditions(
+                med.avoidConditions
+              ) as unknown as Json,
+              sort_order: idx,
+            }));
+
+            const { error: medErr } = await supabase
+              .from('medications')
+              .insert(medsToInsert);
+            if (medErr) throw medErr;
+          }
+        }
+
+        await fetchUserData(user.id);
+      } catch (err: unknown) {
+        setSyncError(
+          err instanceof Error ? err.message : '처방 저장에 실패했습니다.'
+        );
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    [user, store, fetchUserData]
+  );
+
+  const deletePrescription = useCallback(
+    async (prescriptionId: string) => {
+      if (!user) return;
+      setIsSyncing(true);
+      setSyncError(null);
+      try {
+        const supabase = createClient();
+        const { error } = await supabase
+          .from('prescriptions')
+          .delete()
+          .eq('id', prescriptionId)
+          .eq('user_id', user.id);
+        if (error) throw error;
+
+        await fetchUserData(user.id);
+      } catch (err: unknown) {
+        setSyncError(
+          err instanceof Error ? err.message : '처방 삭제에 실패했습니다.'
+        );
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    [user, fetchUserData]
+  );
+
+  const togglePrescriptionComplete = useCallback(
+    async (prescriptionId: string) => {
+      if (!user || !store) return;
+      const target = store.prescriptions.find((rx) => rx.id === prescriptionId);
+      if (!target) return;
+
+      const nextStatus: 'active' | 'completed' =
+        target.status === 'active' ? 'completed' : 'active';
+
+      setIsSyncing(true);
+      setSyncError(null);
+      try {
+        const supabase = createClient();
+        const { error } = await supabase
+          .from('prescriptions')
+          .update({ status: nextStatus })
+          .eq('id', prescriptionId)
+          .eq('user_id', user.id);
+        if (error) throw error;
+
+        setStore((prev) =>
+          prev
+            ? {
+                ...prev,
+                prescriptions: prev.prescriptions.map((rx) =>
+                  rx.id === prescriptionId ? { ...rx, status: nextStatus } : rx
+                ),
+              }
+            : prev
+        );
+      } catch (err: unknown) {
+        setSyncError(
+          err instanceof Error ? err.message : '처방 상태 변경에 실패했습니다.'
+        );
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    [user, store]
+  );
+
+  const togglePrescriptionHidden = useCallback(
+    async (prescriptionId: string) => {
+      if (!user || !store) return;
+      const target = store.prescriptions.find((rx) => rx.id === prescriptionId);
+      if (!target) return;
+
+      const nextHidden = !target.isHidden;
+      setIsSyncing(true);
+      setSyncError(null);
+      try {
+        const supabase = createClient();
+        const { error } = await supabase
+          .from('prescriptions')
+          .update({ is_hidden: nextHidden })
+          .eq('id', prescriptionId)
+          .eq('user_id', user.id);
+        if (error) throw error;
+
+        setStore((prev) =>
+          prev
+            ? {
+                ...prev,
+                prescriptions: prev.prescriptions.map((rx) =>
+                  rx.id === prescriptionId
+                    ? { ...rx, isHidden: nextHidden }
+                    : rx
+                ),
+              }
+            : prev
+        );
+      } catch (err: unknown) {
+        setSyncError(
+          err instanceof Error ? err.message : '숨김 상태 변경에 실패했습니다.'
+        );
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    [user, store]
+  );
+
+  const renewPrescriptionToday = useCallback(
+    async (
+      prescriptionId: string,
+      newPrescribedDate?: string,
+      newTotalDays?: number
+    ) => {
+      if (!user || !store) return;
+      const target = store.prescriptions.find((rx) => rx.id === prescriptionId);
+      if (!target) return;
+
+      const baseDate = newPrescribedDate || getTodayDateString();
+      const days = newTotalDays ?? target.totalDays;
+      const nextVisitDate = addDaysToDateString(baseDate, days);
+
+      setIsSyncing(true);
+      setSyncError(null);
+      try {
+        const supabase = createClient();
+        const { error } = await supabase
+          .from('prescriptions')
+          .update({
+            prescribed_date: baseDate,
+            total_days: days,
+            next_visit_date: nextVisitDate,
+            status: 'active',
+          })
+          .eq('id', prescriptionId)
+          .eq('user_id', user.id);
+        if (error) throw error;
+
+        setStore((prev) =>
+          prev
+            ? {
+                ...prev,
+                prescriptions: prev.prescriptions.map((rx) =>
+                  rx.id === prescriptionId
+                    ? {
+                        ...rx,
+                        prescribedDate: baseDate,
+                        totalDays: days,
+                        nextVisitDate,
+                        status: 'active',
+                      }
+                    : rx
+                ),
+              }
+            : prev
+        );
+      } catch (err: unknown) {
+        setSyncError(
+          err instanceof Error ? err.message : '재처방 갱신에 실패했습니다.'
+        );
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    [user, store]
+  );
+
+  const toggleIntakeCheck = useCallback(
+    async (
+      dateStr: string,
+      prescriptionId: string,
+      medicationId: string,
+      timing: IntakeTiming
+    ) => {
+      if (!user || !store) return;
+      const key = `${dateStr}__${prescriptionId}__${medicationId}__${timing}`;
+      const wasChecked = Boolean(store.intakeChecklist[key]);
+
+      // 낙관적 업데이트
+      setStore((prev) => {
+        if (!prev) return prev;
+        const nextMap = { ...prev.intakeChecklist };
+        if (wasChecked) {
+          delete nextMap[key];
+        } else {
+          nextMap[key] = true;
+        }
+        return { ...prev, intakeChecklist: nextMap };
+      });
+
+      try {
+        const supabase = createClient();
+        if (wasChecked) {
+          const { error } = await supabase
+            .from('intake_logs')
+            .delete()
+            .eq('user_id', user.id)
+            .eq('prescription_id', prescriptionId)
+            .eq('medication_id', medicationId)
+            .eq('intake_date', dateStr)
+            .eq('timing', timing);
+          if (error) throw error;
+        } else {
+          const { error } = await supabase.from('intake_logs').upsert(
+            {
+              user_id: user.id,
+              prescription_id: prescriptionId,
+              medication_id: medicationId,
+              intake_date: dateStr,
+              timing,
+            },
+            {
+              onConflict:
+                'user_id,prescription_id,medication_id,intake_date,timing',
+            }
+          );
+          if (error) throw error;
+        }
+      } catch (err: unknown) {
+        // 실패 시 롤백
+        setStore((prev) => {
+          if (!prev) return prev;
+          const reverted = { ...prev.intakeChecklist };
+          if (wasChecked) {
+            reverted[key] = true;
+          } else {
+            delete reverted[key];
+          }
+          return { ...prev, intakeChecklist: reverted };
+        });
+        setSyncError(
+          err instanceof Error ? err.message : '복용 체크 저장에 실패했습니다.'
+        );
+      }
+    },
+    [user, store]
+  );
+
+  const isIntakeChecked = useCallback(
+    (
+      dateStr: string,
+      prescriptionId: string,
+      medicationId: string,
+      timing: IntakeTiming
+    ): boolean => {
+      if (!store) return false;
+      const key = `${dateStr}__${prescriptionId}__${medicationId}__${timing}`;
+      return Boolean(store.intakeChecklist[key]);
+    },
+    [store]
+  );
+
+  // MedGuideStoreData(백업 JSON, 샘플 데이터, 기존 로컬 데이터)를 Supabase에 일괄 업로드
+  const replaceAccountDataInSupabase = useCallback(
+    async (data: MedGuideStoreData, replaceExisting: boolean) => {
+      if (!user) throw new Error('로그인이 필요합니다.');
+      if (
+        !data ||
+        !Array.isArray(data.profiles) ||
+        !Array.isArray(data.prescriptions)
+      ) {
+        throw new Error('올바르지 않은 백업 파일 형식입니다.');
+      }
+
+      setIsSyncing(true);
+      setSyncError(null);
+      try {
+        const supabase = createClient();
+
+        if (replaceExisting) {
+          const { error: delErr } = await supabase
+            .from('profiles')
+            .delete()
+            .eq('user_id', user.id);
+          if (delErr) throw delErr;
+        }
+
+        const profileIdMap = new Map<string, string>();
+        const profilesToInsert = (
+          data.profiles.length > 0
+            ? data.profiles
+            : [{ id: 'default', name: '본인', relation: '본인', color: 'emerald' }]
+        ).map((p) => {
+          const newId = generateUuid();
+          profileIdMap.set(p.id, newId);
+          return {
+            id: newId,
+            user_id: user.id,
+            name: p.name || '본인',
+            relation: p.relation || '가족',
+            color: ['emerald', 'violet', 'amber', 'blue', 'rose'].includes(p.color)
+              ? p.color
+              : 'emerald',
+            birth_year: p.birthYear || null,
+            note: p.note || null,
+          };
+        });
+
+        const { error: profErr } = await supabase
+          .from('profiles')
+          .insert(profilesToInsert);
+        if (profErr) throw profErr;
+
+        const fallbackProfileId = profilesToInsert[0].id;
+        const rxIdMap = new Map<string, string>();
+        const medIdMap = new Map<string, string>();
+
+        const rxToInsert = data.prescriptions.map((rx) => {
+          const newRxId = generateUuid();
+          rxIdMap.set(rx.id, newRxId);
+          return {
+            id: newRxId,
+            user_id: user.id,
+            profile_id: profileIdMap.get(rx.profileId) || fallbackProfileId,
+            title: rx.title || '처방전',
+            hospital_name: rx.hospitalName || '',
+            pharmacy_name: rx.pharmacyName || '',
+            prescribed_date: rx.prescribedDate || getTodayDateString(),
+            total_days: Math.min(365, Math.max(1, Number(rx.totalDays) || 7)),
+            next_visit_date: rx.nextVisitDate || null,
+            alert_lead_days: Math.min(
+              30,
+              Math.max(1, Number(rx.alertLeadDays) || 3)
+            ),
+            status: rx.status === 'completed' ? 'completed' : 'active',
+            is_hidden: Boolean(rx.isHidden),
+            memo: rx.memo || null,
+          };
+        });
+
+        if (rxToInsert.length > 0) {
+          const { error: rxErr } = await supabase
+            .from('prescriptions')
+            .insert(rxToInsert);
+          if (rxErr) throw rxErr;
+        }
+
+        const medsToInsert: Array<{
+          id: string;
+          user_id: string;
+          prescription_id: string;
+          name: string;
+          category: string;
+          dosage: string;
+          timings: string[];
+          meal_relation: string;
+          description: string;
+          precautions: string;
+          pill_appearance: string | null;
+          pill_shape: string;
+          pill_color: string;
+          pill_imprint: string | null;
+          avoid_conditions: Json;
+          sort_order: number;
+        }> = [];
+
+        for (const rx of data.prescriptions) {
+          const mappedRxId = rxIdMap.get(rx.id);
+          if (!mappedRxId) continue;
+          (rx.medications || []).forEach((med, idx) => {
+            const newMedId = generateUuid();
+            medIdMap.set(med.id, newMedId);
+            medsToInsert.push({
+              id: newMedId,
+              user_id: user.id,
+              prescription_id: mappedRxId,
+              name: med.name || '처방약',
+              category: med.category || '',
+              dosage: med.dosage || '1정',
+              timings:
+                Array.isArray(med.timings) && med.timings.length > 0
+                  ? med.timings
+                  : ['morning'],
+              meal_relation: med.mealRelation || 'after_30m',
+              description: med.description || '',
+              precautions: med.precautions || '',
+              pill_appearance: med.pillAppearance || null,
+              pill_shape: sanitizePillShape(med.pillShape),
+              pill_color: sanitizePillColor(med.pillColor),
+              pill_imprint: med.pillImprint?.trim() || null,
+              avoid_conditions: sanitizeAvoidConditions(
+                med.avoidConditions
+              ) as unknown as Json,
+              sort_order: idx,
+            });
+          });
+        }
+
+        if (medsToInsert.length > 0) {
+          const { error: medErr } = await supabase
+            .from('medications')
+            .insert(medsToInsert);
+          if (medErr) throw medErr;
+        }
+
+        const logsToInsert: Array<{
+          user_id: string;
+          prescription_id: string;
+          medication_id: string;
+          intake_date: string;
+          timing: string;
+        }> = [];
+
+        for (const [key, checked] of Object.entries(data.intakeChecklist || {})) {
+          if (!checked) continue;
+          const [dateStr, oldRxId, oldMedId, timing] = key.split('__');
+          const mappedRxId = rxIdMap.get(oldRxId);
+          const mappedMedId = medIdMap.get(oldMedId);
+          if (
+            dateStr &&
+            mappedRxId &&
+            mappedMedId &&
+            ['morning', 'lunch', 'dinner', 'bedtime'].includes(timing)
+          ) {
+            logsToInsert.push({
+              user_id: user.id,
+              prescription_id: mappedRxId,
+              medication_id: mappedMedId,
+              intake_date: dateStr,
+              timing,
+            });
+          }
+        }
+
+        if (logsToInsert.length > 0) {
+          const { error: logErr } = await supabase
+            .from('intake_logs')
+            .upsert(logsToInsert, {
+              onConflict:
+                'user_id,prescription_id,medication_id,intake_date,timing',
+            });
+          if (logErr) throw logErr;
+        }
+
+        const preferredProfile =
+          profileIdMap.get(data.activeProfileId) || fallbackProfileId;
+        try {
+          window.localStorage.setItem(ACTIVE_PROFILE_KEY, preferredProfile);
+        } catch {
+          // ignore
+        }
+
+        await fetchUserData(user.id);
+      } catch (err: unknown) {
+        const msg =
+          err instanceof Error ? err.message : '데이터 업로드에 실패했습니다.';
+        setSyncError(msg);
+        throw err;
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    [user, fetchUserData]
+  );
+
+  const resetToSampleData = useCallback(async () => {
+    const sample = createInitialSampleData();
+    await replaceAccountDataInSupabase(sample, true);
+  }, [replaceAccountDataInSupabase]);
+
+  const importStoreData = useCallback(
+    async (data: MedGuideStoreData) => {
+      await replaceAccountDataInSupabase(data, true);
+    },
+    [replaceAccountDataInSupabase]
+  );
+
+  const migrateLegacyLocalData = useCallback(async () => {
+    const legacy = readLegacyLocalData();
+    if (!legacy) {
+      setHasLegacyLocalData(false);
+      return;
+    }
+    const hasExistingRx = Boolean(store && store.prescriptions.length > 0);
+    await replaceAccountDataInSupabase(legacy, !hasExistingRx);
+    try {
+      window.localStorage.setItem(LOCAL_MIGRATION_DISMISSED_KEY, 'true');
+    } catch {
+      // ignore
+    }
+    setHasLegacyLocalData(false);
+  }, [store, replaceAccountDataInSupabase]);
+
+  const dismissLegacyLocalData = useCallback(() => {
+    try {
+      window.localStorage.setItem(LOCAL_MIGRATION_DISMISSED_KEY, 'true');
+    } catch {
+      // ignore
+    }
+    setHasLegacyLocalData(false);
+  }, []);
+
+  const clearIntakeLogsPermanently = useCallback(async () => {
+    if (!user) return;
+    setIsSyncing(true);
+    setSyncError(null);
+    try {
+      const supabase = createClient();
+      const { error } = await supabase
+        .from('intake_logs')
+        .delete()
+        .eq('user_id', user.id);
+      if (error) throw error;
+
+      setStore((prev) => (prev ? { ...prev, intakeChecklist: {} } : prev));
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : '복용 체크 기록 삭제에 실패했습니다.';
+      setSyncError(msg);
+      throw err;
+    } finally {
+      setIsSyncing(false);
+    }
+  }, [user]);
+
+  const clearAllDataPermanently = useCallback(async () => {
+    if (!user) return;
+    setIsSyncing(true);
+    setSyncError(null);
+    try {
+      const supabase = createClient();
+
+      // DB에서 복용 기록 -> 처방(약품 Cascade) -> 프로필 순으로 영구 삭제
+      const { error: logErr } = await supabase
+        .from('intake_logs')
+        .delete()
+        .eq('user_id', user.id);
+      if (logErr) throw logErr;
+
+      const { error: rxErr } = await supabase
+        .from('prescriptions')
+        .delete()
+        .eq('user_id', user.id);
+      if (rxErr) throw rxErr;
+
+      const { error: profErr } = await supabase
+        .from('profiles')
+        .delete()
+        .eq('user_id', user.id);
+      if (profErr) throw profErr;
+
+      // 브라우저에 남아 있던 구 로컬 데이터도 함께 정리
+      try {
+        window.localStorage.removeItem(LEGACY_STORAGE_KEY);
+        window.localStorage.removeItem(ACTIVE_PROFILE_KEY);
+        window.localStorage.setItem(LOCAL_MIGRATION_DISMISSED_KEY, 'true');
+      } catch {
+        // ignore storage errors
+      }
+      setHasLegacyLocalData(false);
+
+      // 깨끗한 빈 '본인' 프로필 1개만 재생성하여 즉시 사용 가능 상태 유지
+      await fetchUserData(user.id);
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : '전체 데이터 영구 삭제에 실패했습니다.';
+      setSyncError(msg);
+      throw err;
+    } finally {
+      setIsSyncing(false);
+    }
+  }, [user, fetchUserData]);
+
+  const signOut = useCallback(async () => {
+    const supabase = createClient();
+    await supabase.auth.signOut();
+    setStore(null);
+  }, []);
+
+  return {
+    user,
+    authReady,
+    store,
+    isLoaded,
+    isSyncing,
+    syncError,
+    clearSyncError: () => setSyncError(null),
+    hasLegacyLocalData,
+    migrateLegacyLocalData,
+    dismissLegacyLocalData,
+    signOut,
+    setActiveProfile,
+    addProfile,
+    deleteProfile,
+    upsertPrescription,
+    deletePrescription,
+    togglePrescriptionComplete,
+    togglePrescriptionHidden,
+    renewPrescriptionToday,
+    toggleIntakeCheck,
+    isIntakeChecked,
+    resetToSampleData,
+    clearIntakeLogsPermanently,
+    clearAllDataPermanently,
+    importStoreData,
+  };
+}
