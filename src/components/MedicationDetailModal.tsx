@@ -52,14 +52,8 @@ export default function MedicationDetailModal({
 
   if (privacyMode && !revealInModal) {
     return (
-      <div
-        onClick={onClose}
-        className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 backdrop-blur-sm sm:items-center sm:p-4"
-      >
-        <div
-          onClick={(e) => e.stopPropagation()}
-          className="w-full max-w-md rounded-t-3xl sm:rounded-3xl border border-slate-700/80 bg-slate-900 p-6 pb-safe text-center text-slate-100 shadow-2xl space-y-4"
-        >
+      <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 backdrop-blur-sm sm:items-center sm:p-4">
+        <div className="w-full max-w-md rounded-t-3xl sm:rounded-3xl border border-slate-700/80 bg-slate-900 p-6 pb-safe text-center text-slate-100 shadow-2xl space-y-4">
           <div className="mx-auto h-1 w-10 rounded-full bg-slate-700 sm:hidden" />
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-violet-500/15 border border-violet-500/35 text-violet-300">
             <EyeOff className="h-6 w-6" />
@@ -96,14 +90,8 @@ export default function MedicationDetailModal({
   }
 
   return (
-    <div
-      onClick={onClose}
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 backdrop-blur-sm sm:items-center sm:p-4"
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="relative flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl border border-slate-700/80 bg-slate-900 text-slate-100 shadow-2xl"
-      >
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 backdrop-blur-sm sm:items-center sm:p-4">
+      <div className="relative flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl border border-slate-700/80 bg-slate-900 text-slate-100 shadow-2xl">
         {/* 상단 고정 헤더 + 알약 모양·색상 시각 카드 */}
         <div className="shrink-0 border-b border-slate-800 px-5 pt-3 pb-4 sm:px-6 sm:pt-5">
           <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-slate-700 sm:hidden" />

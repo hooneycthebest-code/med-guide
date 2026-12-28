@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import type { User } from '@supabase/supabase-js';
 import {
   AvoidCondition,
@@ -122,6 +122,7 @@ export function useMedStorage() {
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [hasLegacyLocalData, setHasLegacyLocalData] = useState(false);
+  const loadedUserIdRef = useRef<string | null>(null);
 
   const fetchUserData = useCallback(async (userId: string) => {
     const supabase = createClient();
@@ -279,13 +280,18 @@ export function useMedStorage() {
         setAuthReady(true);
 
         if (currentUser) {
-          await fetchUserData(currentUser.id);
+          if (loadedUserIdRef.current !== currentUser.id) {
+            loadedUserIdRef.current = currentUser.id;
+            await fetchUserData(currentUser.id);
+          }
         } else {
+          loadedUserIdRef.current = null;
           setStore(null);
           setIsLoaded(true);
         }
       } catch (err: unknown) {
         if (!active) return;
+        loadedUserIdRef.current = null;
         setSyncError(
           err instanceof Error
             ? err.message
@@ -303,13 +309,26 @@ export function useMedStorage() {
     } = supabase.auth.onAuthStateChange((_event, session) => {
       if (!active) return;
       const nextUser = session?.user ?? null;
-      setUser(nextUser);
       setAuthReady(true);
 
       if (nextUser) {
+        setUser((prev) =>
+          prev?.id === nextUser.id && prev?.email === nextUser.email
+            ? prev
+            : nextUser
+        );
+
+        // 같은 사용자가 이미 로드된 상태(탭 전환·창 포커스 복귀·토큰 갱신 등)에서는
+        // 화면을 리셋하거나 열려 있는 스캔/입력 모달을 언마운트하지 않음
+        if (loadedUserIdRef.current === nextUser.id) {
+          return;
+        }
+
+        loadedUserIdRef.current = nextUser.id;
         setIsLoaded(false);
         fetchUserData(nextUser.id).catch((err: unknown) => {
           if (!active) return;
+          loadedUserIdRef.current = null;
           setSyncError(
             err instanceof Error
               ? err.message
@@ -318,6 +337,8 @@ export function useMedStorage() {
           setIsLoaded(true);
         });
       } else {
+        loadedUserIdRef.current = null;
+        setUser(null);
         setStore(null);
         setIsLoaded(true);
       }

@@ -469,14 +469,8 @@ export default function PrescriptionEditorModal({
   };
 
   return (
-    <div
-      onClick={onClose}
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/80 backdrop-blur-sm sm:items-center sm:p-6"
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="relative flex h-[94dvh] sm:h-auto sm:max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl border border-slate-700/80 bg-slate-900 text-slate-100 shadow-2xl"
-      >
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/80 backdrop-blur-sm sm:items-center sm:p-6">
+      <div className="relative flex h-[94dvh] sm:h-auto sm:max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl border border-slate-700/80 bg-slate-900 text-slate-100 shadow-2xl">
         {/* 상단 고정 헤더 */}
         <div className="shrink-0 border-b border-slate-800 px-4 pt-3 pb-3.5 sm:px-6 sm:py-4">
           <div className="mx-auto mb-2.5 h-1 w-10 rounded-full bg-slate-700 sm:hidden" />

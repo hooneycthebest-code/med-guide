@@ -1496,14 +1496,8 @@ export default function MedGuideHomePage() {
 
       {/* ================= 등록 방식 선택 바텀시트 ================= */}
       {showAddActionSheet && (
-        <div
-          onClick={() => setShowAddActionSheet(false)}
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 backdrop-blur-sm sm:items-center sm:p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-t-3xl sm:rounded-3xl border border-slate-700/80 bg-slate-900 p-5 pb-safe space-y-3 shadow-2xl"
-          >
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 backdrop-blur-sm sm:items-center sm:p-4">
+          <div className="w-full max-w-md rounded-t-3xl sm:rounded-3xl border border-slate-700/80 bg-slate-900 p-5 pb-safe space-y-3 shadow-2xl">
             <div className="mx-auto mb-1 h-1 w-10 rounded-full bg-slate-700 sm:hidden" />
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-white">새 처방 등록</h3>
@@ -1558,14 +1552,8 @@ export default function MedGuideHomePage() {
 
       {/* ================= 프로필 빠른 전환 바텀시트 ================= */}
       {showProfileSheet && (
-        <div
-          onClick={() => setShowProfileSheet(false)}
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 backdrop-blur-sm sm:items-center sm:p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-t-3xl sm:rounded-3xl border border-slate-700/80 bg-slate-900 p-5 pb-safe space-y-3 shadow-2xl"
-          >
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 backdrop-blur-sm sm:items-center sm:p-4">
+          <div className="w-full max-w-md rounded-t-3xl sm:rounded-3xl border border-slate-700/80 bg-slate-900 p-5 pb-safe space-y-3 shadow-2xl">
             <div className="mx-auto mb-1 h-1 w-10 rounded-full bg-slate-700 sm:hidden" />
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-white">복약 프로필 선택</h3>
@@ -1652,14 +1640,8 @@ export default function MedGuideHomePage() {
 
       {/* 영구 삭제 2차 안전 확인 팝업 */}
       {dangerModal && (
-        <div
-          onClick={() => !isSyncing && setDangerModal(null)}
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/80 backdrop-blur-sm sm:items-center sm:p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-t-3xl sm:rounded-3xl border border-rose-500/40 bg-slate-900 p-5 pb-safe text-slate-100 shadow-2xl space-y-4"
-          >
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/80 backdrop-blur-sm sm:items-center sm:p-4">
+          <div className="w-full max-w-md rounded-t-3xl sm:rounded-3xl border border-rose-500/40 bg-slate-900 p-5 pb-safe text-slate-100 shadow-2xl space-y-4">
             <div className="mx-auto h-1 w-10 rounded-full bg-slate-700 sm:hidden" />
 
             <div className="flex items-start gap-3">
@@ -1755,19 +1737,25 @@ export default function MedGuideHomePage() {
 
       {/* 가족 프로필 추가 모달 */}
       {showAddProfileModal && (
-        <div
-          onClick={() => setShowAddProfileModal(false)}
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 backdrop-blur-sm sm:items-center sm:p-4"
-        >
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 backdrop-blur-sm sm:items-center sm:p-4">
           <form
-            onClick={(e) => e.stopPropagation()}
             onSubmit={handleCreateProfile}
             className="w-full max-w-md rounded-t-3xl sm:rounded-3xl border border-slate-700 bg-slate-900 p-5 pb-safe text-slate-100 shadow-2xl space-y-4"
           >
             <div className="mx-auto h-1 w-10 rounded-full bg-slate-700 sm:hidden" />
-            <h3 className="text-base font-bold text-white">
-              새 가족 복약 프로필 추가
-            </h3>
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-white">
+                새 가족 복약 프로필 추가
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowAddProfileModal(false)}
+                className="rounded-full bg-slate-800 p-1.5 text-slate-400 hover:text-white"
+                aria-label="닫기"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
             <div>
               <label className="block text-xs text-slate-300 mb-1">
                 프로필 이름 *
