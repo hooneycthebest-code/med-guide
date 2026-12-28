@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Loader2, Lock, Mail, Pill, ShieldCheck } from 'lucide-react';
+import { Heart, Loader2, Lock, Mail, Pill, ShieldCheck, User } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 
 interface AuthScreenProps {
@@ -31,6 +31,7 @@ function mapAuthError(message: string): string {
 export default function AuthScreen({ initialError }: AuthScreenProps) {
   const isGoogleEnabled = process.env.NEXT_PUBLIC_ENABLE_GOOGLE_AUTH === 'true';
   const [mode, setMode] = useState<'login' | 'signup'>('login');
+  const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [passwordConfirm, setPasswordConfirm] = useState('');
@@ -51,6 +52,10 @@ export default function AuthScreen({ initialError }: AuthScreenProps) {
     }
 
     if (mode === 'signup') {
+      if (!fullName.trim()) {
+        setErrorMsg('처방전 자동 매칭을 위해 이름(실명)을 입력해 주세요.');
+        return;
+      }
       if (password.length < 6) {
         setErrorMsg('비밀번호는 6자 이상으로 설정해 주세요.');
         return;
@@ -76,6 +81,9 @@ export default function AuthScreen({ initialError }: AuthScreenProps) {
           password,
           options: {
             emailRedirectTo: `${window.location.origin}/auth/callback`,
+            data: {
+              full_name: fullName.trim(),
+            },
           },
         });
         if (error) throw error;
@@ -128,33 +136,36 @@ export default function AuthScreen({ initialError }: AuthScreenProps) {
     <div className="flex min-h-dvh flex-col items-center justify-center px-4 py-8">
       <div className="w-full max-w-sm space-y-6">
         {/* 브랜드 헤더 */}
-        <div className="text-center space-y-2">
-          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white shadow-xl shadow-emerald-600/25">
+        <div className="text-center space-y-2.5">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-400 via-emerald-500 to-teal-500 text-white shadow-lg shadow-emerald-500/25">
             <Pill className="h-7 w-7" />
           </div>
-          <h1 className="text-2xl font-extrabold tracking-tight text-white">
+          <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">
             MedGuide
           </h1>
-          <p className="text-xs leading-relaxed text-slate-400">
+          <div className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700">
+            <Heart className="h-3.5 w-3.5 fill-emerald-500 text-emerald-500" />
+            <span>꾸준한 복약이 빠른 회복의 시작입니다</span>
+          </div>
+          <p className="text-xs leading-relaxed text-slate-500">
             내 약 효능·복용 체크·재처방 일정을
             <br />
-            PC와 스마트폰에서 안전하게 동기화하세요
+            PC와 스마트폰에서 편안하게 관리하세요
           </p>
         </div>
 
         {/* 로그인 카드 */}
-        <div className="rounded-3xl border border-slate-800 bg-slate-900/85 p-5 shadow-2xl space-y-4">
-          {/* Google 로그인 (NEXT_PUBLIC_ENABLE_GOOGLE_AUTH=true 시 표시) */}
+        <div className="rounded-3xl border border-emerald-100 bg-white/95 p-5 shadow-xl shadow-emerald-900/5 space-y-4">
           {isGoogleEnabled && (
             <>
               <button
                 type="button"
                 disabled={googleLoading || loading}
                 onClick={handleGoogleLogin}
-                className="flex w-full items-center justify-center gap-2.5 rounded-2xl bg-white py-3 text-sm font-bold text-slate-900 shadow hover:bg-slate-100 disabled:opacity-60 active:scale-[0.99] transition"
+                className="flex w-full items-center justify-center gap-2.5 rounded-2xl border border-slate-200 bg-white py-3 text-sm font-bold text-slate-800 shadow-xs hover:bg-slate-50 disabled:opacity-60 active:scale-[0.99] transition"
               >
                 {googleLoading ? (
-                  <Loader2 className="h-4 w-4 animate-spin text-slate-700" />
+                  <Loader2 className="h-4 w-4 animate-spin text-slate-600" />
                 ) : (
                   <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">
                     <path
@@ -178,16 +189,16 @@ export default function AuthScreen({ initialError }: AuthScreenProps) {
                 <span>Google 계정으로 계속하기</span>
               </button>
 
-              <div className="flex items-center gap-3 text-[11px] text-slate-500">
-                <div className="h-px flex-1 bg-slate-800" />
+              <div className="flex items-center gap-3 text-[11px] text-slate-400">
+                <div className="h-px flex-1 bg-slate-200" />
                 <span>또는 이메일로 계속하기</span>
-                <div className="h-px flex-1 bg-slate-800" />
+                <div className="h-px flex-1 bg-slate-200" />
               </div>
             </>
           )}
 
           {/* 로그인 / 회원가입 탭 */}
-          <div className="grid grid-cols-2 rounded-xl bg-slate-950/80 p-1 border border-slate-800">
+          <div className="grid grid-cols-2 rounded-xl bg-slate-100 p-1 border border-slate-200/80">
             <button
               type="button"
               onClick={() => {
@@ -196,8 +207,8 @@ export default function AuthScreen({ initialError }: AuthScreenProps) {
               }}
               className={`rounded-lg py-2 text-xs font-bold transition ${
                 mode === 'login'
-                  ? 'bg-emerald-600 text-white'
-                  : 'text-slate-400 hover:text-slate-200'
+                  ? 'bg-emerald-500 text-white shadow-xs'
+                  : 'text-slate-500 hover:text-slate-800'
               }`}
             >
               로그인
@@ -210,8 +221,8 @@ export default function AuthScreen({ initialError }: AuthScreenProps) {
               }}
               className={`rounded-lg py-2 text-xs font-bold transition ${
                 mode === 'signup'
-                  ? 'bg-emerald-600 text-white'
-                  : 'text-slate-400 hover:text-slate-200'
+                  ? 'bg-emerald-500 text-white shadow-xs'
+                  : 'text-slate-500 hover:text-slate-800'
               }`}
             >
               회원가입
@@ -219,10 +230,35 @@ export default function AuthScreen({ initialError }: AuthScreenProps) {
           </div>
 
           <form onSubmit={handleEmailAuth} className="space-y-3">
+            {mode === 'signup' && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  이름 (처방전에 적히는 실명) *
+                </label>
+                <div className="relative">
+                  <User className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    required
+                    autoComplete="name"
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder="예: 홍길동 (약봉투 자동 매칭용)"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50/70 pl-9 pr-3.5 py-2.5 text-base sm:text-sm text-slate-900 placeholder-slate-400 focus:border-emerald-500 focus:bg-white focus:outline-none"
+                  />
+                </div>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  실명을 입력해 두면 내 처방전과 가족 처방전이 자동으로 구분됩니다.
+                </p>
+              </div>
+            )}
+
             <div>
-              <label className="block text-xs text-slate-300 mb-1">이메일</label>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                이메일
+              </label>
               <div className="relative">
-                <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+                <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                 <input
                   type="email"
                   required
@@ -230,15 +266,17 @@ export default function AuthScreen({ initialError }: AuthScreenProps) {
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="name@example.com"
-                  className="w-full rounded-xl border border-slate-700 bg-slate-950 pl-9 pr-3.5 py-2.5 text-base sm:text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50/70 pl-9 pr-3.5 py-2.5 text-base sm:text-sm text-slate-900 placeholder-slate-400 focus:border-emerald-500 focus:bg-white focus:outline-none"
                 />
               </div>
             </div>
 
             <div>
-              <label className="block text-xs text-slate-300 mb-1">비밀번호</label>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                비밀번호
+              </label>
               <div className="relative">
-                <Lock className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+                <Lock className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                 <input
                   type="password"
                   required
@@ -247,18 +285,18 @@ export default function AuthScreen({ initialError }: AuthScreenProps) {
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="6자 이상 입력"
-                  className="w-full rounded-xl border border-slate-700 bg-slate-950 pl-9 pr-3.5 py-2.5 text-base sm:text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50/70 pl-9 pr-3.5 py-2.5 text-base sm:text-sm text-slate-900 placeholder-slate-400 focus:border-emerald-500 focus:bg-white focus:outline-none"
                 />
               </div>
             </div>
 
             {mode === 'signup' && (
               <div>
-                <label className="block text-xs text-slate-300 mb-1">
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
                   비밀번호 확인
                 </label>
                 <div className="relative">
-                  <Lock className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+                  <Lock className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                   <input
                     type="password"
                     required
@@ -267,20 +305,20 @@ export default function AuthScreen({ initialError }: AuthScreenProps) {
                     value={passwordConfirm}
                     onChange={(e) => setPasswordConfirm(e.target.value)}
                     placeholder="비밀번호 다시 입력"
-                    className="w-full rounded-xl border border-slate-700 bg-slate-950 pl-9 pr-3.5 py-2.5 text-base sm:text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50/70 pl-9 pr-3.5 py-2.5 text-base sm:text-sm text-slate-900 placeholder-slate-400 focus:border-emerald-500 focus:bg-white focus:outline-none"
                   />
                 </div>
               </div>
             )}
 
             {errorMsg && (
-              <div className="rounded-xl border border-rose-500/35 bg-rose-950/40 px-3 py-2.5 text-xs leading-relaxed text-rose-200">
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs leading-relaxed text-rose-700">
                 {errorMsg}
               </div>
             )}
 
             {infoMsg && (
-              <div className="rounded-xl border border-emerald-500/35 bg-emerald-950/40 px-3 py-2.5 text-xs leading-relaxed text-emerald-200">
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-xs leading-relaxed text-emerald-800">
                 {infoMsg}
               </div>
             )}
@@ -288,7 +326,7 @@ export default function AuthScreen({ initialError }: AuthScreenProps) {
             <button
               type="submit"
               disabled={loading || googleLoading}
-              className="flex w-full items-center justify-center gap-2 rounded-2xl bg-emerald-600 py-3 text-sm font-bold text-white shadow-lg shadow-emerald-600/25 hover:bg-emerald-500 disabled:opacity-60 active:scale-[0.99] transition"
+              className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 py-3 text-sm font-bold text-white shadow-md shadow-emerald-500/25 hover:from-emerald-600 hover:to-teal-600 disabled:opacity-60 active:scale-[0.99] transition"
             >
               {loading && <Loader2 className="h-4 w-4 animate-spin" />}
               <span>{mode === 'login' ? '이메일로 로그인' : '계정 만들기'}</span>
@@ -297,7 +335,7 @@ export default function AuthScreen({ initialError }: AuthScreenProps) {
         </div>
 
         <p className="flex items-center justify-center gap-1.5 text-[11px] text-slate-500">
-          <ShieldCheck className="h-3.5 w-3.5 text-emerald-500/80" />
+          <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
           <span>Supabase RLS 보안으로 본인 계정 데이터만 안전하게 보호됩니다</span>
         </p>
       </div>

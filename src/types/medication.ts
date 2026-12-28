@@ -65,6 +65,7 @@ export interface MedicationItem {
   pillColor?: PillColor;           // 약 색상 (시각적 구분용)
   pillImprint?: string;            // 알약 각인/표시 (예: AM 5, 분할선)
   avoidConditions?: AvoidCondition[]; // 효능 저해 및 피해야 할 조건 (술, 담배, 음식, 목욕, 수혈 등)
+  isHidden?: boolean;              // 개별 약품 숨김 여부
 }
 
 export interface Prescription {

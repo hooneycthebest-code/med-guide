@@ -103,10 +103,18 @@ function readLegacyLocalData(): MedGuideStoreData | null {
     if (
       parsed &&
       Array.isArray(parsed.profiles) &&
-      Array.isArray(parsed.prescriptions) &&
-      parsed.prescriptions.length > 0
+      Array.isArray(parsed.prescriptions)
     ) {
-      return parsed;
+      // 기본 샘플 데이터(rx-sample-*)만 들어 있는 경우는 이관 대상에서 제외
+      const realPrescriptions = parsed.prescriptions.filter(
+        (rx) => rx && typeof rx.id === 'string' && !rx.id.startsWith('rx-sample-')
+      );
+      if (realPrescriptions.length > 0) {
+        return {
+          ...parsed,
+          prescriptions: realPrescriptions,
+        };
+      }
     }
   } catch {
     // ignore malformed local data
@@ -158,13 +166,29 @@ export function useMedStorage() {
 
     let profileRows = profilesRes.data ?? [];
 
-    // 신규 계정에 프로필이 없으면 기본 '본인' 프로필 자동 생성
+    // 신규 계정에 프로필이 없으면 가입 시 입력한 실명(또는 기본 '본인')으로 첫 프로필 자동 생성
     if (profileRows.length === 0) {
+      let initialName = '본인';
+      try {
+        const {
+          data: { user: authUser },
+        } = await supabase.auth.getUser();
+        const metaName =
+          typeof authUser?.user_metadata?.full_name === 'string'
+            ? authUser.user_metadata.full_name.trim()
+            : typeof authUser?.user_metadata?.name === 'string'
+            ? authUser.user_metadata.name.trim()
+            : '';
+        if (metaName) initialName = metaName;
+      } catch {
+        // fallback to '본인'
+      }
+
       const { data: created, error: createErr } = await supabase
         .from('profiles')
         .insert({
           user_id: userId,
-          name: '본인',
+          name: initialName,
           relation: '본인',
           color: 'emerald',
         })
@@ -200,6 +224,7 @@ export function useMedStorage() {
         pillColor: sanitizePillColor(m.pill_color),
         pillImprint: m.pill_imprint ?? undefined,
         avoidConditions: sanitizeAvoidConditions(m.avoid_conditions),
+        isHidden: Boolean(m.is_hidden),
       });
       medsByRxId.set(m.prescription_id, list);
     }
@@ -247,11 +272,15 @@ export function useMedStorage() {
     });
     setIsLoaded(true);
 
-    // 기존 localStorage 데이터 존재 여부 확인 (처방이 0건이거나 미해제 시 이관 안내)
+    // 기존 localStorage 실제 사용자 데이터 존재 여부 확인 (계정에 처방이 아직 없을 때만 안내)
     try {
       const dismissed =
         window.localStorage.getItem(LOCAL_MIGRATION_DISMISSED_KEY) === 'true';
-      setHasLegacyLocalData(!dismissed && Boolean(readLegacyLocalData()));
+      setHasLegacyLocalData(
+        !dismissed &&
+          prescriptions.length === 0 &&
+          Boolean(readLegacyLocalData())
+      );
     } catch {
       setHasLegacyLocalData(false);
     }
@@ -363,8 +392,13 @@ export function useMedStorage() {
   );
 
   const addProfile = useCallback(
-    async (name: string, relation: string, color: string, note?: string) => {
-      if (!user) return;
+    async (
+      name: string,
+      relation: string,
+      color: string,
+      note?: string
+    ): Promise<Profile | null> => {
+      if (!user) return null;
       setIsSyncing(true);
       setSyncError(null);
       try {
@@ -406,10 +440,67 @@ export function useMedStorage() {
         } catch {
           // ignore
         }
+        return created;
       } catch (err: unknown) {
         setSyncError(
           err instanceof Error ? err.message : '프로필 추가에 실패했습니다.'
         );
+        return null;
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    [user]
+  );
+
+  const updateProfile = useCallback(
+    async (
+      profileId: string,
+      updates: { name: string; relation: string; color: string }
+    ): Promise<boolean> => {
+      if (!user) return false;
+      const trimmedName = updates.name.trim();
+      if (!trimmedName) return false;
+
+      setIsSyncing(true);
+      setSyncError(null);
+      try {
+        const supabase = createClient();
+        const { error } = await supabase
+          .from('profiles')
+          .update({
+            name: trimmedName,
+            relation: updates.relation.trim() || '가족',
+            color: updates.color || 'emerald',
+          })
+          .eq('id', profileId)
+          .eq('user_id', user.id);
+
+        if (error) throw error;
+
+        setStore((prev) =>
+          prev
+            ? {
+                ...prev,
+                profiles: prev.profiles.map((p) =>
+                  p.id === profileId
+                    ? {
+                        ...p,
+                        name: trimmedName,
+                        relation: updates.relation.trim() || '가족',
+                        color: updates.color || 'emerald',
+                      }
+                    : p
+                ),
+              }
+            : prev
+        );
+        return true;
+      } catch (err: unknown) {
+        setSyncError(
+          err instanceof Error ? err.message : '프로필 수정에 실패했습니다.'
+        );
+        return false;
       } finally {
         setIsSyncing(false);
       }
@@ -508,6 +599,7 @@ export function useMedStorage() {
               avoid_conditions: sanitizeAvoidConditions(
                 med.avoidConditions
               ) as unknown as Json,
+              is_hidden: Boolean(med.isHidden),
               sort_order: idx,
             };
           });
@@ -556,6 +648,7 @@ export function useMedStorage() {
               avoid_conditions: sanitizeAvoidConditions(
                 med.avoidConditions
               ) as unknown as Json,
+              is_hidden: Boolean(med.isHidden),
               sort_order: idx,
             }));
 
@@ -678,6 +771,57 @@ export function useMedStorage() {
       } catch (err: unknown) {
         setSyncError(
           err instanceof Error ? err.message : '숨김 상태 변경에 실패했습니다.'
+        );
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    [user, store]
+  );
+
+  const toggleMedicationHidden = useCallback(
+    async (prescriptionId: string, medicationId: string) => {
+      if (!user || !store) return;
+      const targetRx = store.prescriptions.find((rx) => rx.id === prescriptionId);
+      const targetMed = targetRx?.medications.find((m) => m.id === medicationId);
+      if (!targetRx || !targetMed) return;
+
+      const nextHidden = !targetMed.isHidden;
+      setIsSyncing(true);
+      setSyncError(null);
+      try {
+        const supabase = createClient();
+        const { error } = await supabase
+          .from('medications')
+          .update({ is_hidden: nextHidden })
+          .eq('id', medicationId)
+          .eq('user_id', user.id);
+        if (error) throw error;
+
+        setStore((prev) =>
+          prev
+            ? {
+                ...prev,
+                prescriptions: prev.prescriptions.map((rx) =>
+                  rx.id === prescriptionId
+                    ? {
+                        ...rx,
+                        medications: rx.medications.map((m) =>
+                          m.id === medicationId
+                            ? { ...m, isHidden: nextHidden }
+                            : m
+                        ),
+                      }
+                    : rx
+                ),
+              }
+            : prev
+        );
+      } catch (err: unknown) {
+        setSyncError(
+          err instanceof Error
+            ? err.message
+            : '약품 숨김 상태 변경에 실패했습니다.'
         );
       } finally {
         setIsSyncing(false);
@@ -816,6 +960,86 @@ export function useMedStorage() {
     [user, store]
   );
 
+  const setIntakeChecksBatch = useCallback(
+    async (
+      dateStr: string,
+      prescriptionId: string,
+      medicationIds: string[],
+      timing: IntakeTiming,
+      checked: boolean
+    ) => {
+      if (!user || !store || medicationIds.length === 0) return;
+
+      const prevStates: Array<{ key: string; hadValue: boolean }> =
+        medicationIds.map((medId) => {
+          const key = `${dateStr}__${prescriptionId}__${medId}__${timing}`;
+          return { key, hadValue: Boolean(store.intakeChecklist[key]) };
+        });
+
+      // 낙관적 일괄 업데이트
+      setStore((prev) => {
+        if (!prev) return prev;
+        const nextMap = { ...prev.intakeChecklist };
+        for (const { key } of prevStates) {
+          if (checked) {
+            nextMap[key] = true;
+          } else {
+            delete nextMap[key];
+          }
+        }
+        return { ...prev, intakeChecklist: nextMap };
+      });
+
+      try {
+        const supabase = createClient();
+        if (checked) {
+          const rows = medicationIds.map((medId) => ({
+            user_id: user.id,
+            prescription_id: prescriptionId,
+            medication_id: medId,
+            intake_date: dateStr,
+            timing,
+          }));
+          const { error } = await supabase.from('intake_logs').upsert(rows, {
+            onConflict:
+              'user_id,prescription_id,medication_id,intake_date,timing',
+          });
+          if (error) throw error;
+        } else {
+          const { error } = await supabase
+            .from('intake_logs')
+            .delete()
+            .eq('user_id', user.id)
+            .eq('prescription_id', prescriptionId)
+            .eq('intake_date', dateStr)
+            .eq('timing', timing)
+            .in('medication_id', medicationIds);
+          if (error) throw error;
+        }
+      } catch (err: unknown) {
+        // 실패 시 원래 상태로 롤백
+        setStore((prev) => {
+          if (!prev) return prev;
+          const reverted = { ...prev.intakeChecklist };
+          for (const { key, hadValue } of prevStates) {
+            if (hadValue) {
+              reverted[key] = true;
+            } else {
+              delete reverted[key];
+            }
+          }
+          return { ...prev, intakeChecklist: reverted };
+        });
+        setSyncError(
+          err instanceof Error
+            ? err.message
+            : '처방전 일괄 복용 체크 저장에 실패했습니다.'
+        );
+      }
+    },
+    [user, store]
+  );
+
   const isIntakeChecked = useCallback(
     (
       dateStr: string,
@@ -931,6 +1155,7 @@ export function useMedStorage() {
           pill_color: string;
           pill_imprint: string | null;
           avoid_conditions: Json;
+          is_hidden: boolean;
           sort_order: number;
         }> = [];
 
@@ -961,6 +1186,7 @@ export function useMedStorage() {
               avoid_conditions: sanitizeAvoidConditions(
                 med.avoidConditions
               ) as unknown as Json,
+              is_hidden: Boolean(med.isHidden),
               sort_order: idx,
             });
           });
@@ -1012,12 +1238,14 @@ export function useMedStorage() {
           if (logErr) throw logErr;
         }
 
-        const preferredProfile =
-          profileIdMap.get(data.activeProfileId) || fallbackProfileId;
-        try {
-          window.localStorage.setItem(ACTIVE_PROFILE_KEY, preferredProfile);
-        } catch {
-          // ignore
+        if (replaceExisting) {
+          const preferredProfile =
+            profileIdMap.get(data.activeProfileId) || fallbackProfileId;
+          try {
+            window.localStorage.setItem(ACTIVE_PROFILE_KEY, preferredProfile);
+          } catch {
+            // ignore
+          }
         }
 
         await fetchUserData(user.id);
@@ -1054,6 +1282,7 @@ export function useMedStorage() {
     const hasExistingRx = Boolean(store && store.prescriptions.length > 0);
     await replaceAccountDataInSupabase(legacy, !hasExistingRx);
     try {
+      window.localStorage.removeItem(LEGACY_STORAGE_KEY);
       window.localStorage.setItem(LOCAL_MIGRATION_DISMISSED_KEY, 'true');
     } catch {
       // ignore
@@ -1165,13 +1394,16 @@ export function useMedStorage() {
     signOut,
     setActiveProfile,
     addProfile,
+    updateProfile,
     deleteProfile,
     upsertPrescription,
     deletePrescription,
     togglePrescriptionComplete,
     togglePrescriptionHidden,
+    toggleMedicationHidden,
     renewPrescriptionToday,
     toggleIntakeCheck,
+    setIntakeChecksBatch,
     isIntakeChecked,
     resetToSampleData,
     clearIntakeLogsPermanently,

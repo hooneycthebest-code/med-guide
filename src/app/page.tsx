@@ -20,6 +20,7 @@ import {
   Eye,
   EyeOff,
   FileUp,
+  Heart,
   Info,
   LogOut,
   Pill,
@@ -28,6 +29,7 @@ import {
   RotateCcw,
   ShieldAlert,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
   UserPlus,
   Users,
@@ -85,6 +87,40 @@ const PROFILE_COLOR_CLASSES: Record<
   },
 };
 
+function getRecoveryMessage(totalCount: number, percent: number): {
+  badge: string;
+  text: string;
+} {
+  if (totalCount === 0) {
+    return {
+      badge: '건강한 하루',
+      text: '지금 복용할 약이 없어요. 오늘도 가볍고 건강한 하루 보내세요 🌿',
+    };
+  }
+  if (percent >= 100) {
+    return {
+      badge: '오늘 복약 완료',
+      text: '오늘 약을 모두 잘 챙기셨어요! 내일은 오늘보다 더 건강해질 거예요 🎉',
+    };
+  }
+  if (percent >= 50) {
+    return {
+      badge: '회복 중',
+      text: '벌써 절반 넘게 챙기셨어요! 조금씩 컨디션이 좋아지고 있어요 💚',
+    };
+  }
+  if (percent > 0) {
+    return {
+      badge: '좋은 시작',
+      text: '첫 걸음을 잘 챙기셨어요! 꾸준히 드시면 훨씬 빨리 회복돼요 ☀️',
+    };
+  }
+  return {
+    badge: '빠른 회복 응원',
+    text: '오늘도 건강한 하루의 시작! 제때 챙겨 먹으며 얼른 회복해 봐요 🌿',
+  };
+}
+
 function formatCompactKoreanDate(dateStr: string): string {
   if (!dateStr) return '-';
   const parts = dateStr.split('-').map(Number);
@@ -109,13 +145,16 @@ export default function MedGuideHomePage() {
     signOut,
     setActiveProfile,
     addProfile,
+    updateProfile,
     deleteProfile,
     upsertPrescription,
     deletePrescription,
     togglePrescriptionComplete,
     togglePrescriptionHidden,
+    toggleMedicationHidden,
     renewPrescriptionToday,
     toggleIntakeCheck,
+    setIntakeChecksBatch,
     isIntakeChecked,
     resetToSampleData,
     clearIntakeLogsPermanently,
@@ -140,6 +179,10 @@ export default function MedGuideHomePage() {
     try {
       setPrivacyMode(
         window.localStorage.getItem('med_guide_privacy_mode_v1') === 'true'
+      );
+      setDismissedRealNameHint(
+        window.localStorage.getItem('med_guide_realname_hint_dismissed_v1') ===
+          'true'
       );
     } catch {
       // ignore
@@ -171,7 +214,8 @@ export default function MedGuideHomePage() {
     open: boolean;
     mode: 'manual' | 'scan';
     prescription?: Prescription | null;
-  }>({ open: false, mode: 'manual', prescription: null });
+    sessionId: number;
+  }>({ open: false, mode: 'manual', prescription: null, sessionId: 0 });
 
   const [detailModalData, setDetailModalData] = useState<{
     medication: MedicationItem;
@@ -179,9 +223,11 @@ export default function MedGuideHomePage() {
   } | null>(null);
 
   const [showAddProfileModal, setShowAddProfileModal] = useState(false);
+  const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
   const [newProfileName, setNewProfileName] = useState('');
   const [newProfileRelation, setNewProfileRelation] = useState('');
   const [newProfileColor, setNewProfileColor] = useState('emerald');
+  const [dismissedRealNameHint, setDismissedRealNameHint] = useState(false);
 
   const backupInputRef = useRef<HTMLInputElement | null>(null);
   const dateInputRef = useRef<HTMLInputElement | null>(null);
@@ -241,6 +287,25 @@ export default function MedGuideHomePage() {
     [prescriptionsWithStatus]
   );
 
+  // 처방은 숨기지 않았지만 개별 약품만 숨김 처리된 항목
+  const hiddenMedEntries = useMemo(() => {
+    const entries: Array<{
+      medication: MedicationItem;
+      prescription: Prescription;
+    }> = [];
+    for (const rx of profilePrescriptions) {
+      if (rx.isHidden) continue;
+      for (const med of rx.medications) {
+        if (med.isHidden) {
+          entries.push({ medication: med, prescription: rx });
+        }
+      }
+    }
+    return entries;
+  }, [profilePrescriptions]);
+
+  const totalHiddenCount = hiddenRxWithStatus.length + hiddenMedEntries.length;
+
   const refillAlerts = useMemo(() => {
     return activeRxWithStatus.filter(
       (item) =>
@@ -265,6 +330,7 @@ export default function MedGuideHomePage() {
 
     for (const rx of activePrescriptions) {
       for (const med of rx.medications) {
+        if (med.isHidden) continue;
         for (const t of med.timings) {
           if (map[t]) {
             map[t].push({ medication: med, prescription: rx });
@@ -337,10 +403,40 @@ export default function MedGuideHomePage() {
     e.target.value = '';
   };
 
+  const openCreateProfileModal = () => {
+    setEditingProfileId(null);
+    setNewProfileName('');
+    setNewProfileRelation('');
+    setNewProfileColor('emerald');
+    setShowAddProfileModal(true);
+  };
+
+  const openEditProfileModal = (prof: {
+    id: string;
+    name: string;
+    relation: string;
+    color: string;
+  }) => {
+    setEditingProfileId(prof.id);
+    setNewProfileName(prof.name === '본인' || prof.name === '나 (본인)' ? '' : prof.name);
+    setNewProfileRelation(prof.relation || '');
+    setNewProfileColor(prof.color || 'emerald');
+    setShowAddProfileModal(true);
+  };
+
   const handleCreateProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newProfileName.trim()) return;
-    await addProfile(newProfileName, newProfileRelation, newProfileColor);
+    if (editingProfileId) {
+      await updateProfile(editingProfileId, {
+        name: newProfileName,
+        relation: newProfileRelation,
+        color: newProfileColor,
+      });
+    } else {
+      await addProfile(newProfileName, newProfileRelation, newProfileColor);
+    }
+    setEditingProfileId(null);
     setNewProfileName('');
     setNewProfileRelation('');
     setShowAddProfileModal(false);
@@ -348,14 +444,19 @@ export default function MedGuideHomePage() {
 
   const openEditor = (mode: 'manual' | 'scan', prescription: Prescription | null = null) => {
     setShowAddActionSheet(false);
-    setEditorModalState({ open: true, mode, prescription });
+    setEditorModalState((prev) => ({
+      open: true,
+      mode,
+      prescription,
+      sessionId: prev.sessionId + 1,
+    }));
   };
 
   if (!authReady) {
     return (
-      <div className="flex min-h-dvh items-center justify-center text-slate-300">
-        <div className="flex items-center gap-3 text-sm">
-          <RefreshCw className="h-5 w-5 animate-spin text-emerald-400" />
+      <div className="flex min-h-dvh items-center justify-center text-slate-600">
+        <div className="flex items-center gap-3 text-sm font-medium">
+          <RefreshCw className="h-5 w-5 animate-spin text-emerald-500" />
           <span>로그인 상태 확인 중...</span>
         </div>
       </div>
@@ -368,10 +469,10 @@ export default function MedGuideHomePage() {
 
   if (!isLoaded || !store || !activeProfile) {
     return (
-      <div className="flex min-h-dvh items-center justify-center text-slate-300">
-        <div className="flex items-center gap-3 text-sm">
-          <RefreshCw className="h-5 w-5 animate-spin text-emerald-400" />
-          <span>Supabase 복약 데이터 동기화 중...</span>
+      <div className="flex min-h-dvh items-center justify-center text-slate-600">
+        <div className="flex items-center gap-3 text-sm font-medium">
+          <RefreshCw className="h-5 w-5 animate-spin text-emerald-500" />
+          <span>복약 데이터를 불러오는 중...</span>
         </div>
       </div>
     );
@@ -379,17 +480,21 @@ export default function MedGuideHomePage() {
 
   const activeColor =
     PROFILE_COLOR_CLASSES[activeProfile.color] || PROFILE_COLOR_CLASSES.emerald;
+  const recoveryMsg = getRecoveryMessage(
+    dailyProgress.totalCount,
+    dailyProgress.percent
+  );
 
   return (
     <div className="min-h-dvh pb-24">
-      {/* 초슬림 상단 헤더 */}
-      <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-slate-950/90 backdrop-blur-md">
+      {/* 초슬림 밝은 상단 헤더 */}
+      <header className="sticky top-0 z-30 border-b border-emerald-100/90 bg-white/90 backdrop-blur-md">
         <div className="mx-auto flex h-14 max-w-xl items-center justify-between px-4">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white shadow-md shadow-emerald-600/20">
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-400 to-teal-500 text-white shadow-sm shadow-emerald-500/25">
               <Pill className="h-4 w-4" />
             </div>
-            <span className="text-base font-extrabold tracking-tight text-white">
+            <span className="text-base font-extrabold tracking-tight text-slate-900">
               MedGuide
             </span>
           </div>
@@ -402,8 +507,8 @@ export default function MedGuideHomePage() {
               aria-label={privacyMode ? '화면 가림 모드 끄기' : '화면 가림 모드 켜기'}
               className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-xs font-semibold active:scale-95 transition ${
                 privacyMode
-                  ? 'border-violet-400/60 bg-violet-600/25 text-violet-200'
-                  : 'border-slate-700/80 bg-slate-900 text-slate-300 hover:text-white'
+                  ? 'border-violet-300 bg-violet-50 text-violet-700'
+                  : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-slate-900'
               }`}
             >
               {privacyMode ? (
@@ -419,11 +524,11 @@ export default function MedGuideHomePage() {
             <button
               type="button"
               onClick={() => setShowProfileSheet(true)}
-              className="inline-flex items-center gap-2 rounded-full border border-slate-700/80 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-100 active:scale-95 transition"
+              className="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50/70 px-3 py-1.5 text-xs font-bold text-slate-800 active:scale-95 transition hover:bg-emerald-100/70"
             >
               <span className={`h-2 w-2 rounded-full ${activeColor.dot}`} />
               <span className="max-w-[90px] truncate">{activeProfile.name}</span>
-              <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+              <ChevronDown className="h-3.5 w-3.5 text-slate-500" />
             </button>
           </div>
         </div>
@@ -433,24 +538,65 @@ export default function MedGuideHomePage() {
       <main className="mx-auto max-w-xl px-4 pt-4 space-y-4">
         {/* 동기화 오류 배너 */}
         {syncError && (
-          <div className="flex items-center justify-between gap-2 rounded-2xl border border-rose-500/40 bg-rose-950/40 px-3.5 py-2.5 text-xs text-rose-200">
+          <div className="flex items-center justify-between gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700">
             <span className="min-w-0 flex-1">{syncError}</span>
             <button
               type="button"
               onClick={clearSyncError}
-              className="shrink-0 rounded-lg bg-rose-500/20 px-2 py-1 text-[11px] font-semibold text-rose-200"
+              className="shrink-0 rounded-lg bg-rose-100 px-2 py-1 text-[11px] font-bold text-rose-700"
             >
               닫기
             </button>
           </div>
         )}
 
+        {/* 기본 이름이 '본인'일 때 실명 설정 안내 */}
+        {!dismissedRealNameHint &&
+          (activeProfile.name === '본인' || activeProfile.name === '나 (본인)') && (
+            <div className="flex items-center justify-between gap-2.5 rounded-2xl border border-sky-200 bg-sky-50/90 px-3.5 py-2.5">
+              <div className="min-w-0 text-xs leading-relaxed text-sky-900">
+                처방전 실명과 자동 매칭되도록{' '}
+                <strong className="font-bold text-sky-950">
+                  &apos;{activeProfile.name}&apos;
+                </strong>{' '}
+                프로필을 내 실명으로 바꿔보세요.
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => openEditProfileModal(activeProfile)}
+                  className="rounded-lg bg-sky-600 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-sky-500 transition"
+                >
+                  실명 설정
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDismissedRealNameHint(true);
+                    try {
+                      window.localStorage.setItem(
+                        'med_guide_realname_hint_dismissed_v1',
+                        'true'
+                      );
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  className="rounded-lg p-1 text-sky-500 hover:text-sky-800"
+                  aria-label="안내 닫기"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
         {/* 기존 로컬 데이터 Supabase 이관 안내 */}
         {hasLegacyLocalData && (
-          <div className="rounded-2xl border border-emerald-500/35 bg-emerald-950/30 p-3.5 space-y-2.5">
+          <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-3.5 space-y-2.5">
             <div className="flex items-start gap-2.5">
-              <CloudUpload className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
-              <div className="text-xs leading-relaxed text-emerald-100">
+              <CloudUpload className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+              <div className="text-xs leading-relaxed text-emerald-900">
                 이 브라우저에 저장된 기존 복약 기록이 발견되었습니다. 지금
                 Supabase 계정으로 옮겨두면 다른 기기에서도 바로 볼 수 있습니다.
               </div>
@@ -459,7 +605,7 @@ export default function MedGuideHomePage() {
               <button
                 type="button"
                 onClick={dismissLegacyLocalData}
-                className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-300"
+                className="rounded-lg bg-white border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600"
               >
                 나중에
               </button>
@@ -481,8 +627,27 @@ export default function MedGuideHomePage() {
         {/* ================= 탭 1: 오늘 복용 ================= */}
         {activeTab === 'today' && (
           <>
-            {/* 컴팩트 통합 요약 카드 */}
-            <section className="rounded-2xl border border-slate-800/90 bg-slate-900/80 p-4 space-y-3 shadow-lg">
+            {/* 희망적인 건강 회복 통합 요약 카드 */}
+            <section className="rounded-3xl border border-emerald-200/80 bg-gradient-to-br from-emerald-50/90 via-white to-sky-50/80 p-4 space-y-3 shadow-sm shadow-emerald-900/5">
+              {/* 건강 회복 응원 메시지 */}
+              <div className="flex items-start gap-2.5 rounded-2xl bg-white/85 border border-emerald-100 px-3 py-2.5">
+                <div className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-600">
+                  {dailyProgress.percent >= 100 ? (
+                    <Sparkles className="h-3.5 w-3.5" />
+                  ) : (
+                    <Heart className="h-3.5 w-3.5 fill-emerald-500 text-emerald-500" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <span className="inline-block rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                    {recoveryMsg.badge}
+                  </span>
+                  <p className="mt-1 text-xs font-medium leading-relaxed text-slate-700">
+                    {recoveryMsg.text}
+                  </p>
+                </div>
+              </div>
+
               {/* 날짜 컨트롤 */}
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-1">
@@ -491,7 +656,7 @@ export default function MedGuideHomePage() {
                     onClick={() =>
                       setSelectedDate(addDaysToDateString(selectedDate, -1))
                     }
-                    className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white transition"
+                    className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-emerald-100/70 hover:text-slate-900 transition"
                     aria-label="이전 날짜"
                   >
                     <ChevronLeft className="h-4 w-4" />
@@ -500,9 +665,9 @@ export default function MedGuideHomePage() {
                   <button
                     type="button"
                     onClick={() => dateInputRef.current?.showPicker?.() || dateInputRef.current?.click()}
-                    className="relative inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-sm font-bold text-white hover:bg-slate-800 transition"
+                    className="relative inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-sm font-extrabold text-slate-900 hover:bg-emerald-100/60 transition"
                   >
-                    <Calendar className="h-3.5 w-3.5 text-emerald-400" />
+                    <Calendar className="h-3.5 w-3.5 text-emerald-600" />
                     <span>{formatCompactKoreanDate(selectedDate)}</span>
                     <input
                       ref={dateInputRef}
@@ -521,7 +686,7 @@ export default function MedGuideHomePage() {
                     onClick={() =>
                       setSelectedDate(addDaysToDateString(selectedDate, 1))
                     }
-                    className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white transition"
+                    className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-emerald-100/70 hover:text-slate-900 transition"
                     aria-label="다음 날짜"
                   >
                     <ChevronRight className="h-4 w-4" />
@@ -532,12 +697,12 @@ export default function MedGuideHomePage() {
                   <button
                     type="button"
                     onClick={() => setSelectedDate(todayStr)}
-                    className="rounded-lg bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-1 text-xs font-semibold text-emerald-300"
+                    className="rounded-lg bg-emerald-100 border border-emerald-200 px-2.5 py-1 text-xs font-bold text-emerald-800"
                   >
                     오늘
                   </button>
                 ) : (
-                  <span className="text-xs font-semibold text-emerald-300">
+                  <span className="rounded-full bg-emerald-500/10 px-2.5 py-1 text-xs font-extrabold text-emerald-700">
                     {dailyProgress.percent}% 완료
                   </span>
                 )}
@@ -546,14 +711,14 @@ export default function MedGuideHomePage() {
               {/* 복용 진행률 바 */}
               <div>
                 <div className="flex items-baseline justify-between text-xs mb-1.5">
-                  <span className="text-slate-400">오늘 복용 체크</span>
-                  <span className="font-bold text-white">
+                  <span className="font-medium text-slate-500">오늘 복용 체크</span>
+                  <span className="font-extrabold text-slate-900">
                     {dailyProgress.checkedCount} / {dailyProgress.totalCount}회
                   </span>
                 </div>
-                <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-800">
+                <div className="h-2.5 w-full overflow-hidden rounded-full bg-emerald-100/80">
                   <div
-                    className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-teal-400 transition-all duration-300"
+                    className="h-full rounded-full bg-gradient-to-r from-emerald-400 via-teal-400 to-sky-400 transition-all duration-300"
                     style={{ width: `${dailyProgress.percent}%` }}
                   />
                 </div>
@@ -566,24 +731,24 @@ export default function MedGuideHomePage() {
                   onClick={() => setActiveTab('prescriptions')}
                   className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left transition active:scale-[0.99] ${
                     nearestVisit.status.urgency === 'expired'
-                      ? 'border-rose-500/40 bg-rose-950/35 text-rose-200'
+                      ? 'border-rose-200 bg-rose-50 text-rose-800'
                       : nearestVisit.status.urgency === 'urgent' ||
                         nearestVisit.status.urgency === 'soon'
-                      ? 'border-amber-500/40 bg-amber-950/35 text-amber-200'
-                      : 'border-slate-800 bg-slate-950/60 text-slate-300'
+                      ? 'border-amber-200 bg-amber-50 text-amber-900'
+                      : 'border-emerald-100 bg-white/90 text-slate-700'
                   }`}
                 >
                   <div className="flex items-center gap-2 min-w-0">
                     {refillAlerts.length > 0 ? (
-                      <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+                      <AlertTriangle className="h-4 w-4 shrink-0 text-amber-500" />
                     ) : (
-                      <CalendarCheck className="h-4 w-4 shrink-0 text-emerald-400" />
+                      <CalendarCheck className="h-4 w-4 shrink-0 text-emerald-600" />
                     )}
                     <div className="min-w-0 truncate text-xs">
                       <span className="font-bold">
                         {nearestVisit.status.urgencyLabel}
                       </span>
-                      <span className="mx-1.5 opacity-50">·</span>
+                      <span className="mx-1.5 opacity-40">·</span>
                       <span className="opacity-90">
                         {privacyMode
                           ? '병원 재방문 일정'
@@ -592,7 +757,7 @@ export default function MedGuideHomePage() {
                       </span>
                     </div>
                   </div>
-                  <ChevronRight className="h-4 w-4 shrink-0 opacity-60" />
+                  <ChevronRight className="h-4 w-4 shrink-0 opacity-50" />
                 </button>
               )}
             </section>
@@ -604,8 +769,8 @@ export default function MedGuideHomePage() {
                 onClick={() => setTimingFilter('all')}
                 className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-bold transition ${
                   timingFilter === 'all'
-                    ? 'bg-emerald-600 text-white shadow-sm'
-                    : 'bg-slate-900 border border-slate-800 text-slate-400'
+                    ? 'bg-emerald-500 text-white shadow-sm shadow-emerald-500/20'
+                    : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
                 }`}
               >
                 전체 {dailyProgress.totalCount}
@@ -632,18 +797,18 @@ export default function MedGuideHomePage() {
                     onClick={() => setTimingFilter(t)}
                     className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold transition ${
                       isSelected
-                        ? 'bg-emerald-600 text-white shadow-sm'
-                        : 'bg-slate-900 border border-slate-800 text-slate-300'
+                        ? 'bg-emerald-500 text-white shadow-sm shadow-emerald-500/20'
+                        : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
                     }`}
                   >
                     <span>{TIMING_META[t].label}</span>
                     <span
                       className={`text-[11px] ${
                         isSelected
-                          ? 'text-emerald-100'
+                          ? 'text-emerald-50'
                           : isAllDone
-                          ? 'text-emerald-400'
-                          : 'text-slate-500'
+                          ? 'text-emerald-600'
+                          : 'text-slate-400'
                       }`}
                     >
                       {doneCount}/{items.length}
@@ -655,18 +820,20 @@ export default function MedGuideHomePage() {
 
             {/* 시간대별 약품 리스트 */}
             {dailyProgress.totalCount === 0 ? (
-              <div className="rounded-3xl border border-dashed border-slate-800 bg-slate-900/40 px-6 py-12 text-center">
-                <Pill className="mx-auto h-9 w-9 text-slate-600" />
-                <p className="mt-3 text-sm font-bold text-slate-200">
+              <div className="rounded-3xl border border-dashed border-emerald-200 bg-white/80 px-6 py-12 text-center shadow-2xs">
+                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-500">
+                  <Pill className="h-6 w-6" />
+                </div>
+                <p className="mt-3 text-sm font-bold text-slate-800">
                   복용 중인 처방약이 없습니다
                 </p>
-                <p className="mt-1 text-xs text-slate-400">
-                  아래 <strong className="text-emerald-300">+ 등록</strong> 버튼으로 약봉투를 촬영하거나 직접 등록해 보세요.
+                <p className="mt-1 text-xs text-slate-500">
+                  아래 <strong className="text-emerald-600">+ 등록</strong> 버튼으로 약봉투를 촬영하거나 직접 등록해 보세요.
                 </p>
                 <button
                   type="button"
                   onClick={() => openEditor('scan')}
-                  className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white"
+                  className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 px-4 py-2.5 text-xs font-bold text-white shadow-md shadow-emerald-500/20"
                 >
                   <Camera className="h-4 w-4" />
                   약봉투 AI 스캔하기
@@ -686,8 +853,50 @@ export default function MedGuideHomePage() {
                     )
                   ).length;
 
+                  // 시간대 안에서 처방전(약봉투)별로 묶기
+                  const rxGroups: Array<{
+                    prescription: Prescription;
+                    medications: MedicationItem[];
+                  }> = [];
+                  const rxGroupIndex = new Map<string, number>();
+                  for (const { prescription, medication } of items) {
+                    const existingIdx = rxGroupIndex.get(prescription.id);
+                    if (existingIdx !== undefined) {
+                      rxGroups[existingIdx].medications.push(medication);
+                    } else {
+                      rxGroupIndex.set(prescription.id, rxGroups.length);
+                      rxGroups.push({
+                        prescription,
+                        medications: [medication],
+                      });
+                    }
+                  }
+
+                  const groupAccents = [
+                    {
+                      iconBg: 'bg-emerald-100 text-emerald-700',
+                      headerBg: 'bg-emerald-50/70',
+                      borderTint: 'border-emerald-200/75',
+                    },
+                    {
+                      iconBg: 'bg-sky-100 text-sky-700',
+                      headerBg: 'bg-sky-50/70',
+                      borderTint: 'border-sky-200/75',
+                    },
+                    {
+                      iconBg: 'bg-violet-100 text-violet-700',
+                      headerBg: 'bg-violet-50/70',
+                      borderTint: 'border-violet-200/75',
+                    },
+                    {
+                      iconBg: 'bg-amber-100 text-amber-700',
+                      headerBg: 'bg-amber-50/70',
+                      borderTint: 'border-amber-200/75',
+                    },
+                  ];
+
                   return (
-                    <section key={timing} className="space-y-2">
+                    <section key={timing} className="space-y-2.5">
                       <div className="flex items-center justify-between px-1">
                         <div className="flex items-center gap-2">
                           <span
@@ -695,112 +904,241 @@ export default function MedGuideHomePage() {
                           >
                             {tMeta.label}
                           </span>
-                          <span className="text-xs text-slate-400">
+                          <span className="text-xs text-slate-500">
                             {tMeta.timeHint}
                           </span>
+                          {rxGroups.length > 1 && (
+                            <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-500">
+                              처방 {rxGroups.length}곳
+                            </span>
+                          )}
                         </div>
                         <span
-                          className={`text-xs font-semibold ${
+                          className={`text-xs font-bold ${
                             items.length > 0 && doneCount === items.length
-                              ? 'text-emerald-400'
-                              : 'text-slate-500'
+                              ? 'text-emerald-600'
+                              : 'text-slate-400'
                           }`}
                         >
                           {doneCount}/{items.length} 완료
                         </span>
                       </div>
 
-                      <div className="space-y-2">
-                        {items.map(({ medication, prescription }, itemIdx) => {
-                          const checked = isIntakeChecked(
-                            selectedDate,
-                            prescription.id,
-                            medication.id,
-                            timing
-                          );
-                          const mealMeta =
-                            MEAL_RELATION_META[medication.mealRelation];
+                      <div className="space-y-2.5">
+                        {rxGroups.map(({ prescription, medications }, groupIdx) => {
+                          const groupDoneCount = medications.filter((med) =>
+                            isIntakeChecked(
+                              selectedDate,
+                              prescription.id,
+                              med.id,
+                              timing
+                            )
+                          ).length;
+                          const isGroupAllDone =
+                            medications.length > 0 &&
+                            groupDoneCount === medications.length;
+                          const accent =
+                            groupAccents[groupIdx % groupAccents.length];
+                          const groupTitle = privacyMode
+                            ? `처방 약봉투 #${groupIdx + 1}`
+                            : prescription.hospitalName ||
+                              prescription.title ||
+                              '처방전';
+                          const groupSubTitle =
+                            !privacyMode &&
+                            prescription.hospitalName &&
+                            prescription.title &&
+                            prescription.title !== prescription.hospitalName
+                              ? prescription.title
+                              : !privacyMode && prescription.prescribedDate
+                              ? `${prescription.prescribedDate.slice(5).replace('-', '.')} 처방`
+                              : null;
 
                           return (
                             <div
-                              key={`${prescription.id}-${medication.id}-${timing}`}
-                              className={`flex items-center justify-between gap-3 rounded-2xl border px-3.5 py-3 transition ${
-                                checked
-                                  ? 'border-emerald-500/35 bg-emerald-950/20'
-                                  : 'border-slate-800/90 bg-slate-900/85'
+                              key={`${timing}-${prescription.id}`}
+                              className={`overflow-hidden rounded-2xl border shadow-2xs transition ${
+                                isGroupAllDone
+                                  ? 'border-emerald-200 bg-emerald-50/40'
+                                  : `${accent.borderTint} bg-white`
                               }`}
                             >
-                              {/* 약품 정보 (탭하면 상세 팝업: 모양·색상·효능·피해야 할 조건) */}
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setDetailModalData({
-                                    medication,
-                                    prescription,
-                                  })
-                                }
-                                className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                              {/* 처방전(약봉투) 헤더 + 봉투 일괄 체크 버튼 */}
+                              <div
+                                className={`flex items-center justify-between gap-2 border-b px-3.5 py-2.5 ${
+                                  isGroupAllDone
+                                    ? 'border-emerald-200/70 bg-emerald-50/80'
+                                    : `border-slate-100 ${accent.headerBg}`
+                                }`}
                               >
-                                <PillVisual
-                                  shape={medication.pillShape}
-                                  color={medication.pillColor}
-                                  imprint={privacyMode ? undefined : medication.pillImprint}
-                                  size="sm"
-                                />
-                                <div className="min-w-0 flex-1">
+                                <div className="flex min-w-0 items-center gap-2">
                                   <div
-                                    className={`truncate text-[15px] font-bold ${
-                                      checked
-                                        ? 'line-through text-slate-400'
-                                        : 'text-white'
+                                    className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg ${
+                                      isGroupAllDone
+                                        ? 'bg-emerald-500 text-white'
+                                        : accent.iconBg
                                     }`}
                                   >
-                                    {privacyMode
-                                      ? `복용 약품 #${itemIdx + 1}`
-                                      : medication.name}
+                                    <Building2 className="h-3.5 w-3.5" />
                                   </div>
-                                  <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
-                                    <span
-                                      className={`rounded-md border px-1.5 py-0.5 text-[11px] font-semibold ${mealMeta.badgeClass}`}
-                                    >
-                                      {mealMeta.label}
-                                    </span>
-                                    <span className="text-slate-300 font-medium">
-                                      1회 {medication.dosage}
-                                    </span>
-                                    {!privacyMode && medication.category && (
-                                      <span className="truncate text-slate-400">
-                                        · {medication.category}
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="truncate text-xs font-extrabold text-slate-900">
+                                        {groupTitle}
                                       </span>
+                                      <span
+                                        className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                                          isGroupAllDone
+                                            ? 'bg-emerald-100 text-emerald-700'
+                                            : 'bg-white/90 text-slate-500 border border-slate-200/70'
+                                        }`}
+                                      >
+                                        {groupDoneCount}/{medications.length}
+                                      </span>
+                                    </div>
+                                    {groupSubTitle && (
+                                      <p className="truncate text-[10px] text-slate-500">
+                                        {groupSubTitle}
+                                      </p>
                                     )}
                                   </div>
                                 </div>
-                              </button>
 
-                              {/* 큼직한 원터치 복용 체크 버튼 */}
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  toggleIntakeCheck(
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setIntakeChecksBatch(
+                                      selectedDate,
+                                      prescription.id,
+                                      medications.map((m) => m.id),
+                                      timing,
+                                      !isGroupAllDone
+                                    )
+                                  }
+                                  aria-label={
+                                    isGroupAllDone
+                                      ? `${groupTitle} 전체 복용 완료 취소`
+                                      : `${groupTitle} 약 모두 복용 체크`
+                                  }
+                                  className={`inline-flex shrink-0 items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-bold transition active:scale-95 ${
+                                    isGroupAllDone
+                                      ? 'bg-emerald-500 text-white shadow-xs shadow-emerald-500/20 hover:bg-emerald-600'
+                                      : 'border border-emerald-200 bg-white text-emerald-700 hover:bg-emerald-50'
+                                  }`}
+                                >
+                                  <Check className="h-3.5 w-3.5" />
+                                  <span>
+                                    {isGroupAllDone ? '봉투 완료' : '모두 체크'}
+                                  </span>
+                                </button>
+                              </div>
+
+                              {/* 처방전 내 약품 리스트 */}
+                              <div
+                                className={`divide-y ${
+                                  isGroupAllDone
+                                    ? 'divide-emerald-100/80'
+                                    : 'divide-slate-100'
+                                }`}
+                              >
+                                {medications.map((medication, medIdx) => {
+                                  const checked = isIntakeChecked(
                                     selectedDate,
                                     prescription.id,
                                     medication.id,
                                     timing
-                                  )
-                                }
-                                aria-label={
-                                  checked
-                                    ? `${medication.name} 복용 완료 취소`
-                                    : `${medication.name} 복용 완료 체크`
-                                }
-                                className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border transition active:scale-90 ${
-                                  checked
-                                    ? 'border-emerald-500 bg-emerald-500 text-slate-950 shadow-md shadow-emerald-500/25'
-                                    : 'border-slate-700 bg-slate-800/90 text-slate-400 hover:border-emerald-500/50 hover:text-emerald-300'
-                                }`}
-                              >
-                                <CheckCircle2 className="h-5 w-5" />
-                              </button>
+                                  );
+                                  const mealMeta =
+                                    MEAL_RELATION_META[medication.mealRelation];
+
+                                  return (
+                                    <div
+                                      key={`${prescription.id}-${medication.id}-${timing}`}
+                                      className={`flex items-center justify-between gap-3 px-3.5 py-3 transition ${
+                                        checked
+                                          ? 'bg-emerald-50/60'
+                                          : 'bg-white'
+                                      }`}
+                                    >
+                                      {/* 약품 정보 (탭하면 상세 팝업: 모양·색상·효능·피해야 할 조건) */}
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setDetailModalData({
+                                            medication,
+                                            prescription,
+                                          })
+                                        }
+                                        className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                                      >
+                                        <PillVisual
+                                          shape={medication.pillShape}
+                                          color={medication.pillColor}
+                                          imprint={
+                                            privacyMode
+                                              ? undefined
+                                              : medication.pillImprint
+                                          }
+                                          size="sm"
+                                        />
+                                        <div className="min-w-0 flex-1">
+                                          <div
+                                            className={`truncate text-[15px] font-bold ${
+                                              checked
+                                                ? 'line-through text-slate-400'
+                                                : 'text-slate-900'
+                                            }`}
+                                          >
+                                            {privacyMode
+                                              ? `복용 약품 #${medIdx + 1}`
+                                              : medication.name}
+                                          </div>
+                                          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
+                                            <span
+                                              className={`rounded-md border px-1.5 py-0.5 text-[11px] font-bold ${mealMeta.badgeClass}`}
+                                            >
+                                              {mealMeta.label}
+                                            </span>
+                                            <span className="text-slate-700 font-semibold">
+                                              1회 {medication.dosage}
+                                            </span>
+                                            {!privacyMode && medication.category && (
+                                              <span className="truncate text-slate-500">
+                                                · {medication.category}
+                                              </span>
+                                            )}
+                                          </div>
+                                        </div>
+                                      </button>
+
+                                      {/* 큼직한 원터치 복용 체크 버튼 */}
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          toggleIntakeCheck(
+                                            selectedDate,
+                                            prescription.id,
+                                            medication.id,
+                                            timing
+                                          )
+                                        }
+                                        aria-label={
+                                          checked
+                                            ? `${medication.name} 복용 완료 취소`
+                                            : `${medication.name} 복용 완료 체크`
+                                        }
+                                        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border transition active:scale-90 ${
+                                          checked
+                                            ? 'border-emerald-500 bg-emerald-500 text-white shadow-sm shadow-emerald-500/25'
+                                            : 'border-slate-200 bg-slate-50 text-slate-400 hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-600'
+                                        }`}
+                                      >
+                                        <CheckCircle2 className="h-5 w-5" />
+                                      </button>
+                                    </div>
+                                  );
+                                })}
+                              </div>
                             </div>
                           );
                         })}
@@ -822,14 +1160,14 @@ export default function MedGuideHomePage() {
           <>
             {/* 활성 / 완료 / 숨김 필터 */}
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="inline-flex rounded-xl border border-slate-800 bg-slate-900/90 p-1">
+              <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-2xs">
                 <button
                   type="button"
                   onClick={() => setRxFilter('active')}
                   className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
                     rxFilter === 'active'
-                      ? 'bg-emerald-600 text-white'
-                      : 'text-slate-400'
+                      ? 'bg-emerald-500 text-white shadow-xs'
+                      : 'text-slate-500 hover:text-slate-800'
                   }`}
                 >
                   복용 중 ({activeRxWithStatus.length})
@@ -839,8 +1177,8 @@ export default function MedGuideHomePage() {
                   onClick={() => setRxFilter('completed')}
                   className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
                     rxFilter === 'completed'
-                      ? 'bg-slate-700 text-white'
-                      : 'text-slate-400'
+                      ? 'bg-slate-700 text-white shadow-xs'
+                      : 'text-slate-500 hover:text-slate-800'
                   }`}
                 >
                   완료 ({completedRxWithStatus.length})
@@ -850,29 +1188,87 @@ export default function MedGuideHomePage() {
                   onClick={() => setRxFilter('hidden')}
                   className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
                     rxFilter === 'hidden'
-                      ? 'bg-violet-600 text-white'
-                      : 'text-slate-400'
+                      ? 'bg-violet-600 text-white shadow-xs'
+                      : 'text-slate-500 hover:text-slate-800'
                   }`}
                 >
                   <EyeOff className="h-3 w-3" />
-                  숨김 ({hiddenRxWithStatus.length})
+                  숨김 ({totalHiddenCount})
                 </button>
               </div>
 
               {refillAlerts.length > 0 && rxFilter === 'active' && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 border border-amber-500/35 px-2.5 py-1 text-[11px] font-bold text-amber-300">
-                  <AlertTriangle className="h-3 w-3" />
+                <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-200 px-2.5 py-1 text-[11px] font-bold text-amber-800">
+                  <AlertTriangle className="h-3 w-3 text-amber-500" />
                   방문 임박 {refillAlerts.length}건
                 </span>
               )}
             </div>
 
             {rxFilter === 'hidden' && (
-              <div className="rounded-xl border border-violet-500/30 bg-violet-950/25 px-3.5 py-2.5 text-xs text-violet-200 leading-relaxed">
-                숨김 처리된 처방은 <strong>오늘 복용</strong>과 일반 목록에서
-                감춰집니다. 아래에서 <strong>숨김 해제</strong>를 누르면 다시
-                복원됩니다.
+              <div className="rounded-xl border border-violet-200 bg-violet-50 px-3.5 py-2.5 text-xs text-violet-800 leading-relaxed">
+                숨김 처리된 처방전과 개별 약품은 <strong>오늘 복용</strong>과
+                일반 목록에서 감춰집니다. 아래에서 <strong>숨김 해제</strong>를
+                누르면 즉시 복원됩니다.
               </div>
+            )}
+
+            {/* 숨김 탭: 개별 숨긴 약품 목록 */}
+            {rxFilter === 'hidden' && hiddenMedEntries.length > 0 && (
+              <section className="rounded-2xl border border-violet-200 bg-white p-4 space-y-2.5 shadow-xs">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-bold text-violet-800">
+                    개별 숨김 처리된 약품 ({hiddenMedEntries.length}종)
+                  </h3>
+                </div>
+                <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-slate-50/50 overflow-hidden">
+                  {hiddenMedEntries.map(({ medication, prescription }, idx) => (
+                    <div
+                      key={`${prescription.id}-${medication.id}`}
+                      className="flex items-center justify-between gap-2.5 px-3 py-2.5 bg-white"
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDetailModalData({ medication, prescription })
+                        }
+                        className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                      >
+                        <PillVisual
+                          shape={medication.pillShape}
+                          color={medication.pillColor}
+                          imprint={privacyMode ? undefined : medication.pillImprint}
+                          size="sm"
+                        />
+                        <div className="min-w-0">
+                          <div className="truncate text-sm font-bold text-slate-900">
+                            {privacyMode
+                              ? `숨긴 약품 #${idx + 1}`
+                              : medication.name}
+                          </div>
+                          <div className="mt-0.5 truncate text-[11px] text-slate-500">
+                            {privacyMode ? '비공개 처방전' : prescription.title} ·{' '}
+                            {medication.timings
+                              .map((t) => TIMING_META[t].label)
+                              .join('/')}
+                          </div>
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          toggleMedicationHidden(prescription.id, medication.id)
+                        }
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-violet-200 bg-violet-50 px-2.5 py-1.5 text-[11px] font-bold text-violet-700 hover:bg-violet-100 transition"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        숨김 해제
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </section>
             )}
 
             {(() => {
@@ -883,23 +1279,26 @@ export default function MedGuideHomePage() {
                   ? completedRxWithStatus
                   : hiddenRxWithStatus;
 
-              if (list.length === 0) {
+              if (
+                list.length === 0 &&
+                !(rxFilter === 'hidden' && hiddenMedEntries.length > 0)
+              ) {
                 return (
-                  <div className="rounded-3xl border border-dashed border-slate-800 bg-slate-900/40 px-6 py-12 text-center">
-                    <CalendarCheck className="mx-auto h-9 w-9 text-slate-600" />
-                    <p className="mt-3 text-sm font-bold text-slate-200">
+                  <div className="rounded-3xl border border-dashed border-slate-200 bg-white/80 px-6 py-12 text-center">
+                    <CalendarCheck className="mx-auto h-9 w-9 text-emerald-400" />
+                    <p className="mt-3 text-sm font-bold text-slate-800">
                       {rxFilter === 'active'
                         ? '진행 중인 처방이 없습니다'
                         : rxFilter === 'completed'
                         ? '완료된 처방 기록이 없습니다'
-                        : '숨김 처리된 처방이 없습니다'}
+                        : '숨김 처리된 처방이나 약품이 없습니다'}
                     </p>
-                    <p className="mt-1 text-xs text-slate-400">
+                    <p className="mt-1 text-xs text-slate-500">
                       {rxFilter === 'active'
                         ? '하단의 + 등록 버튼으로 처방전을 추가해 보세요.'
                         : rxFilter === 'completed'
                         ? '복용을 마친 처방전은 완료 처리해 보관할 수 있습니다.'
-                        : '남에게 보이고 싶지 않은 처방은 카드의 숨김 버튼으로 감출 수 있습니다.'}
+                        : '처방 카드 또는 각 약품 우측의 숨김 버튼으로 감출 수 있습니다.'}
                     </p>
                   </div>
                 );
@@ -910,13 +1309,13 @@ export default function MedGuideHomePage() {
                   {list.map(({ prescription, status }) => {
                     const badgeStyle =
                       status.urgency === 'expired'
-                        ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                        ? 'bg-rose-50 text-rose-700 border-rose-200'
                         : status.urgency === 'urgent' ||
                           status.urgency === 'soon'
-                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                        ? 'bg-amber-50 text-amber-800 border-amber-200'
                         : status.urgency === 'completed'
-                        ? 'bg-slate-700/50 text-slate-400 border-slate-600'
-                        : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40';
+                        ? 'bg-slate-100 text-slate-600 border-slate-200'
+                        : 'bg-emerald-50 text-emerald-700 border-emerald-200';
 
                     const barColor =
                       status.urgency === 'expired'
@@ -924,12 +1323,12 @@ export default function MedGuideHomePage() {
                         : status.urgency === 'urgent' ||
                           status.urgency === 'soon'
                         ? 'bg-amber-400'
-                        : 'bg-emerald-500';
+                        : 'bg-gradient-to-r from-emerald-400 to-teal-500';
 
                     return (
                       <article
                         key={prescription.id}
-                        className="rounded-2xl border border-slate-800/90 bg-slate-900/80 p-4 space-y-3.5 shadow-md"
+                        className="rounded-2xl border border-slate-200/80 bg-white p-4 space-y-3.5 shadow-xs"
                       >
                         {/* 카드 헤더 */}
                         <div className="space-y-1.5">
@@ -946,33 +1345,33 @@ export default function MedGuideHomePage() {
                             </span>
 
                             {prescription.hospitalName && (
-                              <span className="inline-flex items-center gap-1 text-xs text-slate-400">
-                                <Building2 className="h-3.5 w-3.5" />
+                              <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-500">
+                                <Building2 className="h-3.5 w-3.5 text-slate-400" />
                                 {privacyMode ? '병원 비공개' : prescription.hospitalName}
                               </span>
                             )}
                           </div>
 
-                          <h3 className="text-base font-bold text-white leading-snug">
+                          <h3 className="text-base font-extrabold text-slate-900 leading-snug">
                             {privacyMode ? '비공개 처방전' : prescription.title}
                           </h3>
 
                           {!privacyMode && prescription.memo && (
-                            <p className="flex items-start gap-1.5 text-xs text-amber-200/90">
-                              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+                            <p className="flex items-start gap-1.5 rounded-lg bg-amber-50/70 px-2.5 py-1.5 text-xs text-amber-900">
+                              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
                               <span>{prescription.memo}</span>
                             </p>
                           )}
                         </div>
 
                         {/* 처방일 · 재방문일 2열 요약 + 진행 바 */}
-                        <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3 space-y-2.5">
+                        <div className="rounded-xl border border-emerald-100 bg-emerald-50/40 p-3 space-y-2.5">
                           <div className="grid grid-cols-2 gap-3">
                             <div>
-                              <div className="text-[11px] text-slate-400">
+                              <div className="text-[11px] text-slate-500">
                                 처방일 ({prescription.totalDays}일분)
                               </div>
-                              <div className="mt-0.5 text-sm font-bold text-slate-100">
+                              <div className="mt-0.5 text-sm font-bold text-slate-800">
                                 {formatKoreanDate(
                                   prescription.prescribedDate,
                                   false
@@ -980,10 +1379,10 @@ export default function MedGuideHomePage() {
                               </div>
                             </div>
                             <div className="text-right">
-                              <div className="text-[11px] text-slate-400">
+                              <div className="text-[11px] text-emerald-700">
                                 다시 갈 날 (재처방)
                               </div>
-                              <div className="mt-0.5 text-sm font-extrabold text-emerald-300">
+                              <div className="mt-0.5 text-sm font-extrabold text-emerald-700">
                                 {formatCompactKoreanDate(
                                   status.recommendedVisitDate
                                 )}
@@ -992,63 +1391,141 @@ export default function MedGuideHomePage() {
                           </div>
 
                           <div>
-                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-emerald-100">
                               <div
                                 className={`h-full rounded-full transition-all ${barColor}`}
                                 style={{ width: `${status.progressPercent}%` }}
                               />
                             </div>
-                            <div className="mt-1 flex justify-between text-[11px] text-slate-400">
+                            <div className="mt-1 flex justify-between text-[11px] text-slate-500">
                               <span>{status.elapsedDays}일차 복용 중</span>
                               <span>진행률 {status.progressPercent}%</span>
                             </div>
                           </div>
                         </div>
 
-                        {/* 처방 약품 간결 목록 (탭하면 상세 팝업) */}
-                        <div className="space-y-1.5">
-                          <div className="text-[11px] font-semibold text-slate-400">
-                            처방약 {prescription.medications.length}종 (눌러서 모양·효능·피해야 할 조건 팝업 보기)
-                          </div>
-                          <div className="divide-y divide-slate-800/80 rounded-xl border border-slate-800/80 bg-slate-950/40 overflow-hidden">
-                            {prescription.medications.map((med, medIdx) => (
-                              <button
-                                key={med.id}
-                                type="button"
-                                onClick={() =>
-                                  setDetailModalData({
-                                    medication: med,
-                                    prescription,
-                                  })
-                                }
-                                className="flex w-full items-center justify-between gap-2.5 px-3 py-2.5 text-left hover:bg-slate-800/50 active:bg-slate-800 transition"
-                              >
-                                <div className="flex min-w-0 items-center gap-2.5">
-                                  <PillVisual
-                                    shape={med.pillShape}
-                                    color={med.pillColor}
-                                    imprint={privacyMode ? undefined : med.pillImprint}
-                                    size="sm"
-                                  />
-                                  <div className="min-w-0">
-                                    <div className="truncate text-sm font-semibold text-white">
-                                      {privacyMode ? `처방약 #${medIdx + 1}` : med.name}
+                        {/* 처방 약품 간결 목록 (탭하면 상세 팝업 + 약품별 숨김 토글) */}
+                        {(() => {
+                          const visibleMeds = prescription.isHidden
+                            ? prescription.medications
+                            : prescription.medications.filter((m) => !m.isHidden);
+                          const hiddenMedsInRx = prescription.isHidden
+                            ? 0
+                            : prescription.medications.length - visibleMeds.length;
+
+                          return (
+                            <div className="space-y-1.5">
+                              <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-500">
+                                <span>
+                                  처방약 {visibleMeds.length}종 (눌러서 상세 팝업 · 우측 눈 아이콘으로 약별 숨김)
+                                </span>
+                              </div>
+
+                              {visibleMeds.length > 0 ? (
+                                <div className="divide-y divide-slate-100 rounded-xl border border-slate-200/80 bg-slate-50/40 overflow-hidden">
+                                  {visibleMeds.map((med, medIdx) => (
+                                    <div
+                                      key={med.id}
+                                      className="flex items-center justify-between gap-2 bg-white px-3 py-2.5 hover:bg-emerald-50/40 transition"
+                                    >
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setDetailModalData({
+                                            medication: med,
+                                            prescription,
+                                          })
+                                        }
+                                        className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                                      >
+                                        <PillVisual
+                                          shape={med.pillShape}
+                                          color={med.pillColor}
+                                          imprint={
+                                            privacyMode
+                                              ? undefined
+                                              : med.pillImprint
+                                          }
+                                          size="sm"
+                                        />
+                                        <div className="min-w-0">
+                                          <div className="truncate text-sm font-bold text-slate-900">
+                                            {privacyMode
+                                              ? `처방약 #${medIdx + 1}`
+                                              : med.name}
+                                          </div>
+                                          <div className="mt-0.5 truncate text-[11px] text-slate-500">
+                                            {!privacyMode && med.category
+                                              ? `${med.category} · `
+                                              : ''}
+                                            {med.timings
+                                              .map((t) => TIMING_META[t].label)
+                                              .join('/')}
+                                            {' · '}
+                                            {
+                                              MEAL_RELATION_META[
+                                                med.mealRelation
+                                              ].label
+                                            }
+                                          </div>
+                                        </div>
+                                      </button>
+
+                                      <div className="flex shrink-0 items-center gap-1">
+                                        {!prescription.isHidden && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              toggleMedicationHidden(
+                                                prescription.id,
+                                                med.id
+                                              )
+                                            }
+                                            title="이 약만 숨기기"
+                                            aria-label={`${med.name} 숨기기`}
+                                            className="rounded-lg border border-slate-200 bg-slate-50 p-1.5 text-slate-400 hover:border-violet-300 hover:bg-violet-50 hover:text-violet-600 transition"
+                                          >
+                                            <EyeOff className="h-3.5 w-3.5" />
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setDetailModalData({
+                                              medication: med,
+                                              prescription,
+                                            })
+                                          }
+                                          aria-label="상세 보기"
+                                          className="p-1 text-slate-400 hover:text-slate-700"
+                                        >
+                                          <ChevronRight className="h-4 w-4" />
+                                        </button>
+                                      </div>
                                     </div>
-                                    <div className="mt-0.5 truncate text-[11px] text-slate-400">
-                                      {!privacyMode && med.category ? `${med.category} · ` : ''}
-                                      {med.timings
-                                        .map((t) => TIMING_META[t].label)
-                                        .join('/')}
-                                      {' · '}
-                                      {MEAL_RELATION_META[med.mealRelation].label}
-                                    </div>
-                                  </div>
+                                  ))}
                                 </div>
-                                <ChevronRight className="h-4 w-4 shrink-0 text-slate-500" />
-                              </button>
-                            ))}
-                          </div>
-                        </div>
+                              ) : (
+                                <div className="rounded-xl border border-dashed border-slate-200 px-3 py-3 text-center text-xs text-slate-400">
+                                  이 처방의 모든 약품이 개별 숨김 상태입니다
+                                </div>
+                              )}
+
+                              {hiddenMedsInRx > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setRxFilter('hidden')}
+                                  className="inline-flex items-center gap-1 text-[11px] font-bold text-violet-600 hover:text-violet-700 transition"
+                                >
+                                  <EyeOff className="h-3 w-3" />
+                                  <span>
+                                    숨긴 약품 {hiddenMedsInRx}종 있음 · 숨김 탭에서 해제
+                                  </span>
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })()}
 
                         {/* 하단 컴팩트 액션 */}
                         <div className="flex flex-wrap items-center gap-2 pt-0.5">
@@ -1064,7 +1541,7 @@ export default function MedGuideHomePage() {
                                   renewPrescriptionToday(prescription.id);
                                 }
                               }}
-                              className="flex-1 min-w-[125px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600/20 border border-emerald-500/40 py-2 text-xs font-bold text-emerald-300 hover:bg-emerald-600/30 transition"
+                              className="flex-1 min-w-[125px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-50 border border-emerald-200 py-2 text-xs font-bold text-emerald-700 hover:bg-emerald-100 transition"
                             >
                               <RefreshCw className="h-3.5 w-3.5" />
                               오늘 재처방 갱신
@@ -1076,8 +1553,8 @@ export default function MedGuideHomePage() {
                             onClick={() => togglePrescriptionHidden(prescription.id)}
                             className={`inline-flex items-center justify-center gap-1 rounded-xl border px-2.5 py-2 text-xs font-semibold transition ${
                               prescription.isHidden
-                                ? 'flex-1 border-violet-500/40 bg-violet-600/20 text-violet-200 hover:bg-violet-600/30'
-                                : 'border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700'
+                                ? 'flex-1 border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100'
+                                : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
                             }`}
                           >
                             {prescription.isHidden ? (
@@ -1096,7 +1573,7 @@ export default function MedGuideHomePage() {
                           <button
                             type="button"
                             onClick={() => openEditor('manual', prescription)}
-                            className="inline-flex items-center justify-center gap-1 rounded-xl border border-slate-700 bg-slate-800 px-2.5 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-700 transition"
+                            className="inline-flex items-center justify-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition"
                           >
                             <Edit3 className="h-3.5 w-3.5" />
                             수정
@@ -1108,7 +1585,7 @@ export default function MedGuideHomePage() {
                               onClick={() =>
                                 togglePrescriptionComplete(prescription.id)
                               }
-                              className="rounded-xl border border-slate-700 bg-slate-800 px-2.5 py-2 text-xs font-medium text-slate-300 hover:bg-slate-700 transition"
+                              className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 transition"
                             >
                               {prescription.status === 'active' ? '완료' : '복원'}
                             </button>
@@ -1125,7 +1602,7 @@ export default function MedGuideHomePage() {
                                 deletePrescription(prescription.id);
                               }
                             }}
-                            className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-2 text-rose-300 hover:bg-rose-500/20 transition"
+                            className="rounded-xl border border-rose-200 bg-rose-50 p-2 text-rose-600 hover:bg-rose-100 transition"
                             aria-label="처방 삭제"
                           >
                             <Trash2 className="h-4 w-4" />
@@ -1144,17 +1621,17 @@ export default function MedGuideHomePage() {
         {activeTab === 'manage' && (
           <div className="space-y-4">
             {/* 계정 및 클라우드 동기화 */}
-            <section className="rounded-2xl border border-slate-800/90 bg-slate-900/80 p-4 space-y-3">
+            <section className="rounded-2xl border border-emerald-100 bg-white p-4 space-y-3 shadow-xs">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-600">
                     <Cloud className="h-4 w-4" />
                   </div>
                   <div className="min-w-0">
-                    <div className="truncate text-sm font-bold text-white">
+                    <div className="truncate text-sm font-bold text-slate-900">
                       {user.email || '로그인된 계정'}
                     </div>
-                    <div className="text-[11px] text-emerald-300">
+                    <div className="text-[11px] font-medium text-emerald-600">
                       {isSyncing ? 'Supabase 동기화 중...' : 'Supabase 클라우드 실시간 동기화 중'}
                     </div>
                   </div>
@@ -1166,7 +1643,7 @@ export default function MedGuideHomePage() {
                       signOut();
                     }
                   }}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700 transition"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition"
                 >
                   <LogOut className="h-3.5 w-3.5" />
                   로그아웃
@@ -1175,16 +1652,16 @@ export default function MedGuideHomePage() {
             </section>
 
             {/* 가족 프로필 관리 */}
-            <section className="rounded-2xl border border-slate-800/90 bg-slate-900/80 p-4 space-y-3">
+            <section className="rounded-2xl border border-slate-200/80 bg-white p-4 space-y-3 shadow-xs">
               <div className="flex items-center justify-between">
-                <h2 className="flex items-center gap-2 text-sm font-bold text-white">
-                  <Users className="h-4 w-4 text-emerald-400" />
+                <h2 className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                  <Users className="h-4 w-4 text-emerald-600" />
                   가족 복약 프로필
                 </h2>
                 <button
                   type="button"
-                  onClick={() => setShowAddProfileModal(true)}
-                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600/20 border border-emerald-500/40 px-2.5 py-1 text-xs font-bold text-emerald-300"
+                  onClick={openCreateProfileModal}
+                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 border border-emerald-200 px-2.5 py-1 text-xs font-bold text-emerald-700 hover:bg-emerald-100"
                 >
                   <UserPlus className="h-3.5 w-3.5" />
                   가족 추가
@@ -1206,8 +1683,8 @@ export default function MedGuideHomePage() {
                       key={prof.id}
                       className={`flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 transition ${
                         isSelected
-                          ? 'border-emerald-500/50 bg-emerald-950/25'
-                          : 'border-slate-800 bg-slate-950/50'
+                          ? 'border-emerald-300 bg-emerald-50/70'
+                          : 'border-slate-200 bg-slate-50/50'
                       }`}
                     >
                       <button
@@ -1217,27 +1694,36 @@ export default function MedGuideHomePage() {
                       >
                         <span className={`h-3 w-3 rounded-full ${theme.dot}`} />
                         <div>
-                          <div className="text-sm font-bold text-white flex items-center gap-1.5">
+                          <div className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
                             <span>{prof.name}</span>
                             {prof.relation && (
-                              <span className="text-[11px] font-normal text-slate-400">
+                              <span className="text-[11px] font-normal text-slate-500">
                                 ({prof.relation})
                               </span>
                             )}
                           </div>
-                          <div className="text-[11px] text-slate-400">
+                          <div className="text-[11px] text-slate-500">
                             복용 중인 처방 {rxCount}건
                           </div>
                         </div>
                       </button>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-1.5">
                         {isSelected && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2 py-0.5 text-[11px] font-bold text-emerald-300">
+                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-700">
                             <Check className="h-3 w-3" />
                             사용 중
                           </span>
                         )}
+                        <button
+                          type="button"
+                          onClick={() => openEditProfileModal(prof)}
+                          className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-800 transition"
+                          aria-label={`${prof.name} 이름 수정`}
+                          title="이름·관계 수정"
+                        >
+                          <Edit3 className="h-4 w-4" />
+                        </button>
                         {store.profiles.length > 1 && (
                           <button
                             type="button"
@@ -1250,7 +1736,7 @@ export default function MedGuideHomePage() {
                                 deleteProfile(prof.id);
                               }
                             }}
-                            className="rounded-lg p-1.5 text-slate-500 hover:bg-rose-500/15 hover:text-rose-300 transition"
+                            className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 transition"
                             aria-label={`${prof.name} 삭제`}
                           >
                             <Trash2 className="h-4 w-4" />
@@ -1264,9 +1750,9 @@ export default function MedGuideHomePage() {
             </section>
 
             {/* 백업 및 데이터 관리 */}
-            <section className="rounded-2xl border border-slate-800/90 bg-slate-900/80 p-4 space-y-2.5">
-              <h2 className="text-sm font-bold text-white mb-1">
-                데이터 백업 및 초기화
+            <section className="rounded-2xl border border-slate-200/80 bg-white p-4 space-y-2.5 shadow-xs">
+              <h2 className="text-sm font-bold text-slate-900 mb-1">
+                데이터 백업 및 복원
               </h2>
 
               <input
@@ -1280,39 +1766,39 @@ export default function MedGuideHomePage() {
               <button
                 type="button"
                 onClick={handleExportBackup}
-                className="flex w-full items-center justify-between rounded-xl border border-slate-800 bg-slate-950/60 px-4 py-3 text-left hover:bg-slate-800/60 transition"
+                className="flex w-full items-center justify-between rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-left hover:bg-emerald-50/60 transition"
               >
                 <div className="flex items-center gap-3">
-                  <Download className="h-4 w-4 text-emerald-400" />
+                  <Download className="h-4 w-4 text-emerald-600" />
                   <div>
-                    <div className="text-sm font-semibold text-white">
+                    <div className="text-sm font-semibold text-slate-900">
                       데이터 JSON 백업 저장
                     </div>
-                    <div className="text-[11px] text-slate-400">
-                      현재 기기에 저장된 처방·복용 기록 내보내기
+                    <div className="text-[11px] text-slate-500">
+                      현재 저장된 처방·복용 기록 파일로 내보내기
                     </div>
                   </div>
                 </div>
-                <ChevronRight className="h-4 w-4 text-slate-500" />
+                <ChevronRight className="h-4 w-4 text-slate-400" />
               </button>
 
               <button
                 type="button"
                 onClick={() => backupInputRef.current?.click()}
-                className="flex w-full items-center justify-between rounded-xl border border-slate-800 bg-slate-950/60 px-4 py-3 text-left hover:bg-slate-800/60 transition"
+                className="flex w-full items-center justify-between rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-left hover:bg-sky-50/60 transition"
               >
                 <div className="flex items-center gap-3">
-                  <FileUp className="h-4 w-4 text-sky-400" />
+                  <FileUp className="h-4 w-4 text-sky-600" />
                   <div>
-                    <div className="text-sm font-semibold text-white">
+                    <div className="text-sm font-semibold text-slate-900">
                       백업 파일에서 복원
                     </div>
-                    <div className="text-[11px] text-slate-400">
+                    <div className="text-[11px] text-slate-500">
                       저장해 둔 JSON 백업 파일 불러오기
                     </div>
                   </div>
                 </div>
-                <ChevronRight className="h-4 w-4 text-slate-500" />
+                <ChevronRight className="h-4 w-4 text-slate-400" />
               </button>
 
               {isSampleDataEnabled && (
@@ -1327,47 +1813,47 @@ export default function MedGuideHomePage() {
                       resetToSampleData().catch(() => {});
                     }
                   }}
-                  className="flex w-full items-center justify-between rounded-xl border border-slate-800 bg-slate-950/60 px-4 py-3 text-left hover:bg-slate-800/60 transition"
+                  className="flex w-full items-center justify-between rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-left hover:bg-amber-50/60 transition"
                 >
                   <div className="flex items-center gap-3">
-                    <RotateCcw className="h-4 w-4 text-amber-400" />
+                    <RotateCcw className="h-4 w-4 text-amber-600" />
                     <div>
-                      <div className="text-sm font-semibold text-white">
+                      <div className="text-sm font-semibold text-slate-900">
                         샘플 데이터 불러오기
                       </div>
-                      <div className="text-[11px] text-slate-400">
+                      <div className="text-[11px] text-slate-500">
                         테스트용 기본 처방 데이터로 채우기
                       </div>
                     </div>
                   </div>
-                  <ChevronRight className="h-4 w-4 text-slate-500" />
+                  <ChevronRight className="h-4 w-4 text-slate-400" />
                 </button>
               )}
             </section>
 
             {/* 프라이버시 및 영구 삭제 */}
-            <section className="rounded-2xl border border-rose-500/25 bg-slate-900/80 p-4 space-y-2.5">
-              <h2 className="flex items-center gap-2 text-sm font-bold text-rose-200 mb-1">
-                <ShieldAlert className="h-4 w-4 text-rose-400" />
+            <section className="rounded-2xl border border-rose-200/80 bg-white p-4 space-y-2.5 shadow-xs">
+              <h2 className="flex items-center gap-2 text-sm font-bold text-rose-700 mb-1">
+                <ShieldAlert className="h-4 w-4 text-rose-500" />
                 프라이버시 및 기록 영구 삭제
               </h2>
 
               <button
                 type="button"
                 onClick={togglePrivacyMode}
-                className="flex w-full items-center justify-between rounded-xl border border-slate-800 bg-slate-950/60 px-4 py-3 text-left hover:bg-slate-800/60 transition"
+                className="flex w-full items-center justify-between rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-left hover:bg-violet-50/60 transition"
               >
                 <div className="flex items-center gap-3">
                   {privacyMode ? (
-                    <EyeOff className="h-4 w-4 text-violet-400" />
+                    <EyeOff className="h-4 w-4 text-violet-600" />
                   ) : (
-                    <Eye className="h-4 w-4 text-slate-400" />
+                    <Eye className="h-4 w-4 text-slate-500" />
                   )}
                   <div>
-                    <div className="text-sm font-semibold text-white">
+                    <div className="text-sm font-semibold text-slate-900">
                       화면 가림 모드 ({privacyMode ? '켜짐' : '꺼짐'})
                     </div>
-                    <div className="text-[11px] text-slate-400">
+                    <div className="text-[11px] text-slate-500">
                       약품명·병원명·효능을 즉시 가려 주변 시선 차단
                     </div>
                   </div>
@@ -1375,8 +1861,8 @@ export default function MedGuideHomePage() {
                 <span
                   className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
                     privacyMode
-                      ? 'bg-violet-500/25 text-violet-200'
-                      : 'bg-slate-800 text-slate-400'
+                      ? 'bg-violet-100 text-violet-700'
+                      : 'bg-slate-200 text-slate-600'
                   }`}
                 >
                   {privacyMode ? 'ON' : 'OFF'}
@@ -1389,20 +1875,20 @@ export default function MedGuideHomePage() {
                   setDangerChecked(false);
                   setDangerModal('logs');
                 }}
-                className="flex w-full items-center justify-between rounded-xl border border-amber-500/25 bg-amber-950/15 px-4 py-3 text-left hover:bg-amber-950/30 transition"
+                className="flex w-full items-center justify-between rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-left hover:bg-amber-100/70 transition"
               >
                 <div className="flex items-center gap-3">
-                  <Trash2 className="h-4 w-4 text-amber-400" />
+                  <Trash2 className="h-4 w-4 text-amber-600" />
                   <div>
-                    <div className="text-sm font-semibold text-amber-200">
+                    <div className="text-sm font-semibold text-amber-900">
                       복용 체크 기록만 영구 삭제
                     </div>
-                    <div className="text-[11px] text-amber-300/70">
+                    <div className="text-[11px] text-amber-700">
                       처방전은 유지하고 일별 복용 체크 이력만 DB에서 삭제
                     </div>
                   </div>
                 </div>
-                <ChevronRight className="h-4 w-4 text-amber-400/60" />
+                <ChevronRight className="h-4 w-4 text-amber-500" />
               </button>
 
               <button
@@ -1411,20 +1897,20 @@ export default function MedGuideHomePage() {
                   setDangerChecked(false);
                   setDangerModal('all');
                 }}
-                className="flex w-full items-center justify-between rounded-xl border border-rose-500/35 bg-rose-950/25 px-4 py-3 text-left hover:bg-rose-950/40 transition"
+                className="flex w-full items-center justify-between rounded-xl border border-rose-200 bg-rose-50/80 px-4 py-3 text-left hover:bg-rose-100/80 transition"
               >
                 <div className="flex items-center gap-3">
-                  <Trash2 className="h-4 w-4 text-rose-400" />
+                  <Trash2 className="h-4 w-4 text-rose-600" />
                   <div>
-                    <div className="text-sm font-bold text-rose-200">
+                    <div className="text-sm font-bold text-rose-800">
                       모든 복약 기록 영구 삭제 (완전 초기화)
                     </div>
-                    <div className="text-[11px] text-rose-300/80">
+                    <div className="text-[11px] text-rose-600">
                       모든 처방·약품·복용 기록을 Supabase DB에서 영구 삭제
                     </div>
                   </div>
                 </div>
-                <ChevronRight className="h-4 w-4 text-rose-400/70" />
+                <ChevronRight className="h-4 w-4 text-rose-500" />
               </button>
             </section>
 
@@ -1437,13 +1923,13 @@ export default function MedGuideHomePage() {
       </main>
 
       {/* ================= 하단 고정 내비게이션 바 ================= */}
-      <nav className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-800/90 bg-slate-950/95 backdrop-blur-md pb-safe">
+      <nav className="fixed inset-x-0 bottom-0 z-30 border-t border-emerald-100 bg-white/95 backdrop-blur-md pb-safe shadow-[0_-4px_20px_rgba(15,23,42,0.04)]">
         <div className="mx-auto grid max-w-xl grid-cols-4 items-center px-2 pt-1.5 pb-1">
           <button
             type="button"
             onClick={() => setActiveTab('today')}
             className={`flex flex-col items-center justify-center gap-1 rounded-xl py-1.5 transition ${
-              activeTab === 'today' ? 'text-emerald-400' : 'text-slate-400'
+              activeTab === 'today' ? 'text-emerald-600' : 'text-slate-400'
             }`}
           >
             <Clock className="h-5 w-5" />
@@ -1455,14 +1941,14 @@ export default function MedGuideHomePage() {
             onClick={() => setActiveTab('prescriptions')}
             className={`relative flex flex-col items-center justify-center gap-1 rounded-xl py-1.5 transition ${
               activeTab === 'prescriptions'
-                ? 'text-emerald-400'
+                ? 'text-emerald-600'
                 : 'text-slate-400'
             }`}
           >
             <div className="relative">
               <CalendarCheck className="h-5 w-5" />
               {refillAlerts.length > 0 && (
-                <span className="absolute -right-2 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-extrabold text-slate-950">
+                <span className="absolute -right-2 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-extrabold text-white shadow-xs">
                   {refillAlerts.length}
                 </span>
               )}
@@ -1475,17 +1961,17 @@ export default function MedGuideHomePage() {
             onClick={() => setShowAddActionSheet(true)}
             className="flex flex-col items-center justify-center gap-1 py-1 transition active:scale-95"
           >
-            <span className="flex h-9 w-12 items-center justify-center rounded-2xl bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/30">
+            <span className="flex h-9 w-12 items-center justify-center rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 text-white shadow-md shadow-emerald-500/30">
               <Plus className="h-5 w-5 stroke-[2.5]" />
             </span>
-            <span className="text-[11px] font-bold text-emerald-300">등록</span>
+            <span className="text-[11px] font-bold text-emerald-700">등록</span>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab('manage')}
             className={`flex flex-col items-center justify-center gap-1 rounded-xl py-1.5 transition ${
-              activeTab === 'manage' ? 'text-emerald-400' : 'text-slate-400'
+              activeTab === 'manage' ? 'text-emerald-600' : 'text-slate-400'
             }`}
           >
             <SlidersHorizontal className="h-5 w-5" />
@@ -1496,15 +1982,15 @@ export default function MedGuideHomePage() {
 
       {/* ================= 등록 방식 선택 바텀시트 ================= */}
       {showAddActionSheet && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 backdrop-blur-sm sm:items-center sm:p-4">
-          <div className="w-full max-w-md rounded-t-3xl sm:rounded-3xl border border-slate-700/80 bg-slate-900 p-5 pb-safe space-y-3 shadow-2xl">
-            <div className="mx-auto mb-1 h-1 w-10 rounded-full bg-slate-700 sm:hidden" />
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/40 backdrop-blur-xs sm:items-center sm:p-4">
+          <div className="w-full max-w-md rounded-t-3xl sm:rounded-3xl border border-emerald-100 bg-white p-5 pb-safe space-y-3 shadow-2xl">
+            <div className="mx-auto mb-1 h-1 w-10 rounded-full bg-slate-200 sm:hidden" />
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-white">새 처방 등록</h3>
+              <h3 className="text-base font-extrabold text-slate-900">새 처방 등록</h3>
               <button
                 type="button"
                 onClick={() => setShowAddActionSheet(false)}
-                className="rounded-full bg-slate-800 p-1.5 text-slate-400"
+                className="rounded-full bg-slate-100 p-1.5 text-slate-500 hover:bg-slate-200"
                 aria-label="닫기"
               >
                 <X className="h-4 w-4" />
@@ -1514,16 +2000,16 @@ export default function MedGuideHomePage() {
             <button
               type="button"
               onClick={() => openEditor('scan')}
-              className="flex w-full items-center gap-3.5 rounded-2xl border border-emerald-500/40 bg-emerald-600/15 p-4 text-left active:scale-[0.99] transition"
+              className="flex w-full items-center gap-3.5 rounded-2xl border border-emerald-200 bg-emerald-50/80 p-4 text-left active:scale-[0.99] hover:bg-emerald-100/70 transition"
             >
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-500 text-slate-950">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-400 to-teal-500 text-white shadow-sm">
                 <Camera className="h-5 w-5" />
               </div>
               <div>
-                <div className="text-sm font-bold text-white">
+                <div className="text-sm font-bold text-slate-900">
                   약봉투 · 처방전 사진 AI 스캔
                 </div>
-                <div className="mt-0.5 text-xs text-emerald-200/80">
+                <div className="mt-0.5 text-xs text-emerald-800/80">
                   사진만 찍으면 약품명·효능·재처방 날짜 자동 입력
                 </div>
               </div>
@@ -1532,16 +2018,16 @@ export default function MedGuideHomePage() {
             <button
               type="button"
               onClick={() => openEditor('manual')}
-              className="flex w-full items-center gap-3.5 rounded-2xl border border-slate-700 bg-slate-800/70 p-4 text-left active:scale-[0.99] transition"
+              className="flex w-full items-center gap-3.5 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-left active:scale-[0.99] hover:bg-slate-100 transition"
             >
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-slate-700 text-slate-200">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white border border-slate-200 text-slate-700">
                 <Edit3 className="h-5 w-5" />
               </div>
               <div>
-                <div className="text-sm font-bold text-white">
+                <div className="text-sm font-bold text-slate-900">
                   직접 입력하기
                 </div>
-                <div className="mt-0.5 text-xs text-slate-400">
+                <div className="mt-0.5 text-xs text-slate-500">
                   약 이름만 적어도 AI 효능 자동 채우기 지원
                 </div>
               </div>
@@ -1552,15 +2038,15 @@ export default function MedGuideHomePage() {
 
       {/* ================= 프로필 빠른 전환 바텀시트 ================= */}
       {showProfileSheet && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 backdrop-blur-sm sm:items-center sm:p-4">
-          <div className="w-full max-w-md rounded-t-3xl sm:rounded-3xl border border-slate-700/80 bg-slate-900 p-5 pb-safe space-y-3 shadow-2xl">
-            <div className="mx-auto mb-1 h-1 w-10 rounded-full bg-slate-700 sm:hidden" />
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/40 backdrop-blur-xs sm:items-center sm:p-4">
+          <div className="w-full max-w-md rounded-t-3xl sm:rounded-3xl border border-emerald-100 bg-white p-5 pb-safe space-y-3 shadow-2xl">
+            <div className="mx-auto mb-1 h-1 w-10 rounded-full bg-slate-200 sm:hidden" />
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-white">복약 프로필 선택</h3>
+              <h3 className="text-base font-extrabold text-slate-900">복약 프로필 선택</h3>
               <button
                 type="button"
                 onClick={() => setShowProfileSheet(false)}
-                className="rounded-full bg-slate-800 p-1.5 text-slate-400"
+                className="rounded-full bg-slate-100 p-1.5 text-slate-500 hover:bg-slate-200"
                 aria-label="닫기"
               >
                 <X className="h-4 w-4" />
@@ -1587,27 +2073,27 @@ export default function MedGuideHomePage() {
                     }}
                     className={`flex w-full items-center justify-between rounded-2xl border px-4 py-3 text-left transition ${
                       isSelected
-                        ? 'border-emerald-500/60 bg-emerald-950/30'
-                        : 'border-slate-800 bg-slate-950/60'
+                        ? 'border-emerald-300 bg-emerald-50'
+                        : 'border-slate-200 bg-slate-50/70 hover:bg-slate-100'
                     }`}
                   >
                     <div className="flex items-center gap-3">
                       <span className={`h-3 w-3 rounded-full ${theme.dot}`} />
                       <div>
-                        <div className="text-sm font-bold text-white">
+                        <div className="text-sm font-bold text-slate-900">
                           {prof.name}
                           {prof.relation && (
-                            <span className="ml-1.5 text-xs font-normal text-slate-400">
+                            <span className="ml-1.5 text-xs font-normal text-slate-500">
                               {prof.relation}
                             </span>
                           )}
                         </div>
-                        <div className="text-[11px] text-slate-400">
+                        <div className="text-[11px] text-slate-500">
                           복용 중 {rxCount}건
                         </div>
                       </div>
                     </div>
-                    {isSelected && <Check className="h-4 w-4 text-emerald-400" />}
+                    {isSelected && <Check className="h-4 w-4 text-emerald-600" />}
                   </button>
                 );
               })}
@@ -1617,9 +2103,9 @@ export default function MedGuideHomePage() {
               type="button"
               onClick={() => {
                 setShowProfileSheet(false);
-                setShowAddProfileModal(true);
+                openCreateProfileModal();
               }}
-              className="flex w-full items-center justify-center gap-1.5 rounded-2xl border border-dashed border-slate-700 py-3 text-xs font-bold text-emerald-300 hover:border-emerald-500/50 transition"
+              className="flex w-full items-center justify-center gap-1.5 rounded-2xl border border-dashed border-emerald-300 bg-emerald-50/40 py-3 text-xs font-bold text-emerald-700 hover:bg-emerald-50 transition"
             >
               <UserPlus className="h-4 w-4" />
               새 가족 프로필 추가
@@ -1640,21 +2126,21 @@ export default function MedGuideHomePage() {
 
       {/* 영구 삭제 2차 안전 확인 팝업 */}
       {dangerModal && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/80 backdrop-blur-sm sm:items-center sm:p-4">
-          <div className="w-full max-w-md rounded-t-3xl sm:rounded-3xl border border-rose-500/40 bg-slate-900 p-5 pb-safe text-slate-100 shadow-2xl space-y-4">
-            <div className="mx-auto h-1 w-10 rounded-full bg-slate-700 sm:hidden" />
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/45 backdrop-blur-xs sm:items-center sm:p-4">
+          <div className="w-full max-w-md rounded-t-3xl sm:rounded-3xl border border-rose-200 bg-white p-5 pb-safe text-slate-900 shadow-2xl space-y-4">
+            <div className="mx-auto h-1 w-10 rounded-full bg-slate-200 sm:hidden" />
 
             <div className="flex items-start gap-3">
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-rose-500/20 border border-rose-500/40 text-rose-400">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-rose-50 border border-rose-200 text-rose-600">
                 <AlertTriangle className="h-6 w-6" />
               </div>
               <div>
-                <h3 className="text-base font-bold text-white">
+                <h3 className="text-base font-bold text-slate-900">
                   {dangerModal === 'all'
                     ? '모든 복약 기록을 영구 삭제할까요?'
                     : '복용 체크 기록을 영구 삭제할까요?'}
                 </h3>
-                <p className="mt-1 text-xs leading-relaxed text-slate-300">
+                <p className="mt-1 text-xs leading-relaxed text-slate-600">
                   {dangerModal === 'all'
                     ? `현재 계정의 프로필 ${store.profiles.length}개, 처방 ${store.prescriptions.length}건, 복용 체크 ${Object.keys(store.intakeChecklist).length}건이 Supabase DB에서 완전히 삭제되며 복구할 수 없습니다.`
                     : `지금까지 기록된 일별 복용 체크 ${Object.keys(store.intakeChecklist).length}건이 Supabase DB에서 영구 삭제됩니다. (등록된 처방전과 약품 목록은 유지됩니다.)`}
@@ -1662,14 +2148,14 @@ export default function MedGuideHomePage() {
               </div>
             </div>
 
-            <label className="flex items-start gap-2.5 rounded-2xl border border-rose-500/30 bg-rose-950/25 p-3 text-xs text-rose-100 cursor-pointer">
+            <label className="flex items-start gap-2.5 rounded-2xl border border-rose-200 bg-rose-50/70 p-3 text-xs text-rose-900 cursor-pointer">
               <input
                 type="checkbox"
                 checked={dangerChecked}
                 onChange={(e) => setDangerChecked(e.target.checked)}
-                className="mt-0.5 h-4 w-4 rounded border-rose-400 accent-rose-500"
+                className="mt-0.5 h-4 w-4 rounded border-rose-400 accent-rose-600"
               />
-              <span className="leading-relaxed">
+              <span className="leading-relaxed font-medium">
                 DB에서 영구 삭제되며 되돌릴 수 없음을 확인했습니다.
               </span>
             </label>
@@ -1679,7 +2165,7 @@ export default function MedGuideHomePage() {
                 type="button"
                 disabled={isSyncing}
                 onClick={() => setDangerModal(null)}
-                className="rounded-xl bg-slate-800 py-3 text-sm font-medium text-slate-300 hover:bg-slate-700 disabled:opacity-50"
+                className="rounded-xl bg-slate-100 py-3 text-sm font-semibold text-slate-700 hover:bg-slate-200 disabled:opacity-50"
               >
                 취소
               </button>
@@ -1702,7 +2188,7 @@ export default function MedGuideHomePage() {
                     // syncError 배너에 표시됨
                   }
                 }}
-                className="rounded-xl bg-rose-600 py-3 text-sm font-bold text-white shadow-lg shadow-rose-600/25 hover:bg-rose-500 disabled:opacity-40 transition"
+                className="rounded-xl bg-rose-600 py-3 text-sm font-bold text-white shadow-md shadow-rose-600/20 hover:bg-rose-500 disabled:opacity-40 transition"
               >
                 {isSyncing ? '삭제 중...' : '영구 삭제 실행'}
               </button>
@@ -1714,63 +2200,72 @@ export default function MedGuideHomePage() {
       {/* 처방 등록/수정 및 AI 약봉투 스캔 모달 */}
       {editorModalState.open && (
         <PrescriptionEditorModal
+          key={editorModalState.sessionId}
           profileId={activeProfile.id}
+          profiles={store.profiles}
+          existingPrescriptions={store.prescriptions}
           initialPrescription={editorModalState.prescription}
           initialMode={editorModalState.mode}
-          onSave={(savedRx) => {
-            upsertPrescription(savedRx);
-            setEditorModalState({
+          onCreateProfile={addProfile}
+          onSave={async (savedRx) => {
+            await upsertPrescription(savedRx);
+            setEditorModalState((prev) => ({
               open: false,
               mode: 'manual',
               prescription: null,
-            });
+              sessionId: prev.sessionId,
+            }));
           }}
           onClose={() =>
-            setEditorModalState({
+            setEditorModalState((prev) => ({
               open: false,
               mode: 'manual',
               prescription: null,
-            })
+              sessionId: prev.sessionId,
+            }))
           }
         />
       )}
 
-      {/* 가족 프로필 추가 모달 */}
+      {/* 가족 프로필 추가 / 수정 모달 */}
       {showAddProfileModal && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 backdrop-blur-sm sm:items-center sm:p-4">
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/40 backdrop-blur-xs sm:items-center sm:p-4">
           <form
             onSubmit={handleCreateProfile}
-            className="w-full max-w-md rounded-t-3xl sm:rounded-3xl border border-slate-700 bg-slate-900 p-5 pb-safe text-slate-100 shadow-2xl space-y-4"
+            className="w-full max-w-md rounded-t-3xl sm:rounded-3xl border border-emerald-100 bg-white p-5 pb-safe text-slate-900 shadow-2xl space-y-4"
           >
-            <div className="mx-auto h-1 w-10 rounded-full bg-slate-700 sm:hidden" />
+            <div className="mx-auto h-1 w-10 rounded-full bg-slate-200 sm:hidden" />
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-white">
-                새 가족 복약 프로필 추가
+              <h3 className="text-base font-extrabold text-slate-900">
+                {editingProfileId ? '복약 프로필 수정' : '새 가족 복약 프로필 추가'}
               </h3>
               <button
                 type="button"
-                onClick={() => setShowAddProfileModal(false)}
-                className="rounded-full bg-slate-800 p-1.5 text-slate-400 hover:text-white"
+                onClick={() => {
+                  setShowAddProfileModal(false);
+                  setEditingProfileId(null);
+                }}
+                className="rounded-full bg-slate-100 p-1.5 text-slate-500 hover:bg-slate-200"
                 aria-label="닫기"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
             <div>
-              <label className="block text-xs text-slate-300 mb-1">
-                프로필 이름 *
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                이름 (처방전에 적히는 실명 권장) *
               </label>
               <input
                 type="text"
                 required
                 value={newProfileName}
                 onChange={(e) => setNewProfileName(e.target.value)}
-                placeholder="예: 아버지, 할머니, 첫째 아이"
-                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-base sm:text-sm text-white focus:border-emerald-500 focus:outline-none"
+                placeholder="예: 홍길동 (처방전 환자명과 자동 매칭)"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-base sm:text-sm text-slate-900 placeholder-slate-400 focus:border-emerald-500 focus:bg-white focus:outline-none"
               />
             </div>
             <div>
-              <label className="block text-xs text-slate-300 mb-1">
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
                 관계 / 메모
               </label>
               <input
@@ -1778,11 +2273,11 @@ export default function MedGuideHomePage() {
                 value={newProfileRelation}
                 onChange={(e) => setNewProfileRelation(e.target.value)}
                 placeholder="예: 부모님, 자녀, 배우자"
-                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-base sm:text-sm text-white focus:border-emerald-500 focus:outline-none"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-base sm:text-sm text-slate-900 placeholder-slate-400 focus:border-emerald-500 focus:bg-white focus:outline-none"
               />
             </div>
             <div>
-              <label className="block text-xs text-slate-300 mb-1.5">
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                 테마 색상
               </label>
               <div className="flex items-center gap-2.5">
@@ -1796,8 +2291,8 @@ export default function MedGuideHomePage() {
                         PROFILE_COLOR_CLASSES[c].dot
                       } ${
                         newProfileColor === c
-                          ? 'border-white scale-110'
-                          : 'border-transparent opacity-60'
+                          ? 'border-slate-900 ring-2 ring-emerald-300 scale-110'
+                          : 'border-white opacity-75 hover:opacity-100'
                       }`}
                     />
                   )
@@ -1807,16 +2302,19 @@ export default function MedGuideHomePage() {
             <div className="grid grid-cols-2 gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setShowAddProfileModal(false)}
-                className="rounded-xl bg-slate-800 py-2.5 text-sm font-medium text-slate-300 hover:bg-slate-700"
+                onClick={() => {
+                  setShowAddProfileModal(false);
+                  setEditingProfileId(null);
+                }}
+                className="rounded-xl bg-slate-100 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-200"
               >
                 취소
               </button>
               <button
                 type="submit"
-                className="rounded-xl bg-emerald-600 py-2.5 text-sm font-bold text-white hover:bg-emerald-500"
+                className="rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 py-2.5 text-sm font-bold text-white shadow-sm hover:from-emerald-600 hover:to-teal-600"
               >
-                프로필 추가
+                {editingProfileId ? '변경 저장' : '프로필 추가'}
               </button>
             </div>
           </form>

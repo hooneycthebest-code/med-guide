@@ -8,25 +8,25 @@ export const TIMING_META: Record<
     label: '아침',
     subLabel: 'Morning',
     timeHint: '07:30 ~ 09:00',
-    badgeClass: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+    badgeClass: 'bg-amber-50 text-amber-700 border-amber-200',
   },
   lunch: {
     label: '점심',
     subLabel: 'Lunch',
     timeHint: '12:00 ~ 13:30',
-    badgeClass: 'bg-sky-500/15 text-sky-300 border-sky-500/30',
+    badgeClass: 'bg-sky-50 text-sky-700 border-sky-200',
   },
   dinner: {
     label: '저녁',
     subLabel: 'Dinner',
     timeHint: '18:00 ~ 19:30',
-    badgeClass: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30',
+    badgeClass: 'bg-indigo-50 text-indigo-700 border-indigo-200',
   },
   bedtime: {
     label: '취침 전',
     subLabel: 'Bedtime',
     timeHint: '22:00 ~ 23:30',
-    badgeClass: 'bg-purple-500/15 text-purple-300 border-purple-500/30',
+    badgeClass: 'bg-purple-50 text-purple-700 border-purple-200',
   },
 };
 
@@ -36,23 +36,23 @@ export const MEAL_RELATION_META: Record<
 > = {
   after_30m: {
     label: '식후 30분',
-    badgeClass: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+    badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
   },
   immediately_after: {
     label: '식직후 즉시',
-    badgeClass: 'bg-teal-500/15 text-teal-300 border-teal-500/30',
+    badgeClass: 'bg-teal-50 text-teal-700 border-teal-200',
   },
   before_30m: {
     label: '식전 30분',
-    badgeClass: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
+    badgeClass: 'bg-rose-50 text-rose-700 border-rose-200',
   },
   empty_stomach: {
     label: '공복 복용',
-    badgeClass: 'bg-orange-500/15 text-orange-300 border-orange-500/30',
+    badgeClass: 'bg-orange-50 text-orange-700 border-orange-200',
   },
   anytime: {
     label: '식사 무관',
-    badgeClass: 'bg-slate-500/20 text-slate-300 border-slate-500/30',
+    badgeClass: 'bg-slate-100 text-slate-700 border-slate-200',
   },
 };
 

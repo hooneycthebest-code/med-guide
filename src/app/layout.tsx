@@ -14,7 +14,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="ko">
-      <body className="antialiased selection:bg-emerald-500/30 selection:text-emerald-200">
+      <body className="antialiased text-slate-900 selection:bg-emerald-200 selection:text-emerald-950">
         {children}
       </body>
     </html>

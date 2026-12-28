@@ -65,6 +65,7 @@ export type Database = {
           description: string;
           dosage: string;
           id: string;
+          is_hidden: boolean;
           meal_relation: string;
           name: string;
           pill_appearance: string | null;
@@ -84,6 +85,7 @@ export type Database = {
           description?: string;
           dosage?: string;
           id?: string;
+          is_hidden?: boolean;
           meal_relation?: string;
           name: string;
           pill_appearance?: string | null;
@@ -103,6 +105,7 @@ export type Database = {
           description?: string;
           dosage?: string;
           id?: string;
+          is_hidden?: boolean;
           meal_relation?: string;
           name?: string;
           pill_appearance?: string | null;
@@ -113,7 +116,7 @@ export type Database = {
           prescription_id?: string;
           sort_order?: number;
           timings?: string[];
-          user_id: string;
+          user_id?: string;
         };
         Relationships: [
           {
@@ -215,11 +218,11 @@ export type Database = {
           color?: string;
           created_at?: string;
           id?: string;
-          name: string;
+          name?: string;
           note?: string | null;
           relation?: string;
           updated_at?: string;
-          user_id: string;
+          user_id?: string;
         };
         Relationships: [];
       };

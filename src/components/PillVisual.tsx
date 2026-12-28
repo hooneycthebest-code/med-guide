@@ -20,10 +20,10 @@ export const PILL_COLOR_META: Record<
 > = {
   white: {
     label: '흰색',
-    fill: '#f8fafc',
-    stroke: '#cbd5e1',
+    fill: '#ffffff',
+    stroke: '#94a3b8',
     text: '#334155',
-    swatchClass: 'bg-slate-50 border-slate-300',
+    swatchClass: 'bg-white border-slate-300',
   },
   yellow: {
     label: '노랑',
@@ -97,27 +97,27 @@ export const AVOID_CATEGORY_META: Record<
   alcohol: {
     label: '술·음주',
     emoji: '🍷',
-    badgeClass: 'bg-rose-500/15 text-rose-200 border-rose-500/35',
+    badgeClass: 'bg-rose-50 text-rose-700 border-rose-200',
   },
   smoking: {
     label: '담배·흡연',
     emoji: '🚬',
-    badgeClass: 'bg-orange-500/15 text-orange-200 border-orange-500/35',
+    badgeClass: 'bg-orange-50 text-orange-700 border-orange-200',
   },
   food: {
     label: '음식·음료',
     emoji: '🍽️',
-    badgeClass: 'bg-amber-500/15 text-amber-200 border-amber-500/35',
+    badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
   },
   activity: {
     label: '생활·활동',
     emoji: '🛁',
-    badgeClass: 'bg-sky-500/15 text-sky-200 border-sky-500/35',
+    badgeClass: 'bg-sky-50 text-sky-700 border-sky-200',
   },
   medical: {
     label: '의료·특수',
     emoji: '🩸',
-    badgeClass: 'bg-purple-500/15 text-purple-200 border-purple-500/35',
+    badgeClass: 'bg-purple-50 text-purple-700 border-purple-200',
   },
 };
 
@@ -193,7 +193,7 @@ export default function PillVisual({
 
   return (
     <div
-      className={`flex ${dims} shrink-0 items-center justify-center rounded-2xl border border-slate-700/70 bg-slate-950/70 p-1.5`}
+      className={`flex ${dims} shrink-0 items-center justify-center rounded-2xl border border-emerald-100 bg-gradient-to-br from-slate-50 to-emerald-50/50 p-1.5 shadow-xs`}
       aria-hidden="true"
     >
       <svg viewBox="0 0 64 64" className="h-full w-full drop-shadow-sm">
