@@ -221,3 +221,26 @@ export function calculatePrescriptionStatus(
   };
 }
 
+/**
+ * 재처방 알림(본인 상단 알림·배지 및 Main 사용자의 가족 처방예정일 알림)에
+ * 노출할지 여부를 판별합니다.
+ * - 아직 처방기간(처방일 ~ 마지막 복용일) 내에 있거나 미래 예정이면 표시
+ * - 처방기간이 지났고 재처방 예정일도 지난 경우, 경과 후 maxExpiredDays(기본 7일) 이내만 표시
+ */
+export function isRefillAlertWithinWindow(
+  prescription: Prescription,
+  status: PrescriptionScheduleStatus,
+  todayStr: string = getTodayDateString(),
+  maxExpiredDays = 7
+): boolean {
+  const totalDays = Math.max(1, Number(prescription.totalDays) || 1);
+  const lastIntakeDate = addDaysToDateString(
+    prescription.prescribedDate,
+    totalDays - 1
+  );
+  if (todayStr <= lastIntakeDate) {
+    return true;
+  }
+  return status.daysUntilVisit >= -maxExpiredDays;
+}
+

@@ -196,6 +196,7 @@ export type Database = {
           color: string;
           created_at: string;
           id: string;
+          is_main: boolean;
           name: string;
           note: string | null;
           relation: string;
@@ -207,6 +208,7 @@ export type Database = {
           color?: string;
           created_at?: string;
           id?: string;
+          is_main?: boolean;
           name: string;
           note?: string | null;
           relation?: string;
@@ -218,6 +220,7 @@ export type Database = {
           color?: string;
           created_at?: string;
           id?: string;
+          is_main?: boolean;
           name?: string;
           note?: string | null;
           relation?: string;

@@ -47,6 +47,7 @@ export interface Profile {
   name: string;
   relation: string;
   color: string; // 'emerald' | 'blue' | 'violet' | 'amber' | 'rose'
+  isMain?: boolean;
   birthYear?: string;
   note?: string;
 }

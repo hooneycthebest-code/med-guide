@@ -22,6 +22,7 @@ import { createClient, isSupabaseConfigured } from '@/lib/supabase/client';
 const LEGACY_STORAGE_KEY = 'med_guide_store_v1';
 const ACTIVE_PROFILE_KEY = 'med_guide_active_profile_v1';
 const LOCAL_MIGRATION_DISMISSED_KEY = 'med_guide_local_migration_dismissed_v1';
+export const ALL_PROFILES_ID = '__all__';
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -191,6 +192,7 @@ export function useMedStorage() {
           name: initialName,
           relation: '본인',
           color: 'emerald',
+          is_main: true,
         })
         .select('*')
         .single();
@@ -203,6 +205,7 @@ export function useMedStorage() {
       name: p.name,
       relation: p.relation,
       color: p.color,
+      isMain: Boolean(p.is_main),
       birthYear: p.birth_year ?? undefined,
       note: p.note ?? undefined,
     }));
@@ -254,10 +257,13 @@ export function useMedStorage() {
       intakeChecklist[key] = true;
     }
 
-    let preferredProfileId = profiles[0].id;
+    let preferredProfileId =
+      profiles.length > 1 ? ALL_PROFILES_ID : profiles[0].id;
     try {
       const savedActive = window.localStorage.getItem(ACTIVE_PROFILE_KEY);
-      if (savedActive && profiles.some((p) => p.id === savedActive)) {
+      if (savedActive === ALL_PROFILES_ID && profiles.length > 1) {
+        preferredProfileId = ALL_PROFILES_ID;
+      } else if (savedActive && profiles.some((p) => p.id === savedActive)) {
         preferredProfileId = savedActive;
       }
     } catch {
@@ -422,6 +428,7 @@ export function useMedStorage() {
           name: data.name,
           relation: data.relation,
           color: data.color,
+          isMain: Boolean(data.is_main),
           birthYear: data.birth_year ?? undefined,
           note: data.note ?? undefined,
         };
@@ -508,9 +515,67 @@ export function useMedStorage() {
     [user]
   );
 
+  const setMainProfile = useCallback(
+    async (profileId: string): Promise<boolean> => {
+      if (!user || !store) return false;
+      const target = store.profiles.find((p) => p.id === profileId);
+      if (!target) return false;
+      if (target.isMain) return true;
+
+      setIsSyncing(true);
+      setSyncError(null);
+      try {
+        const supabase = createClient();
+        // 부분 유니크 인덱스(계정당 Main 1명) 충돌 방지를 위해 기존 Main 먼저 해제
+        const { error: clearErr } = await supabase
+          .from('profiles')
+          .update({ is_main: false })
+          .eq('user_id', user.id)
+          .eq('is_main', true);
+        if (clearErr) throw clearErr;
+
+        const { error: setErr } = await supabase
+          .from('profiles')
+          .update({ is_main: true })
+          .eq('id', profileId)
+          .eq('user_id', user.id);
+        if (setErr) throw setErr;
+
+        setStore((prev) =>
+          prev
+            ? {
+                ...prev,
+                profiles: prev.profiles.map((p) => ({
+                  ...p,
+                  isMain: p.id === profileId,
+                })),
+              }
+            : prev
+        );
+        return true;
+      } catch (err: unknown) {
+        setSyncError(
+          err instanceof Error
+            ? err.message
+            : 'Main 사용자 지정에 실패했습니다.'
+        );
+        await fetchUserData(user.id).catch(() => {});
+        return false;
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    [user, store, fetchUserData]
+  );
+
   const deleteProfile = useCallback(
     async (profileId: string) => {
       if (!user || !store || store.profiles.length <= 1) return;
+      const deletingMain = Boolean(
+        store.profiles.find((p) => p.id === profileId)?.isMain
+      );
+      const nextMainCandidate = store.profiles.find((p) => p.id !== profileId);
+
       setIsSyncing(true);
       setSyncError(null);
       try {
@@ -522,6 +587,14 @@ export function useMedStorage() {
           .eq('user_id', user.id);
 
         if (error) throw error;
+
+        if (deletingMain && nextMainCandidate) {
+          await supabase
+            .from('profiles')
+            .update({ is_main: true })
+            .eq('id', nextMainCandidate.id)
+            .eq('user_id', user.id);
+        }
 
         await fetchUserData(user.id);
       } catch (err: unknown) {
@@ -1080,11 +1153,17 @@ export function useMedStorage() {
         }
 
         const profileIdMap = new Map<string, string>();
-        const profilesToInsert = (
+        const sourceProfiles =
           data.profiles.length > 0
             ? data.profiles
-            : [{ id: 'default', name: '본인', relation: '본인', color: 'emerald' }]
-        ).map((p) => {
+            : [{ id: 'default', name: '본인', relation: '본인', color: 'emerald', isMain: true }];
+        const mainIndex = replaceExisting
+          ? Math.max(
+              0,
+              sourceProfiles.findIndex((p) => Boolean(p.isMain))
+            )
+          : -1;
+        const profilesToInsert = sourceProfiles.map((p, idx) => {
           const newId = generateUuid();
           profileIdMap.set(p.id, newId);
           return {
@@ -1095,6 +1174,7 @@ export function useMedStorage() {
             color: ['emerald', 'violet', 'amber', 'blue', 'rose'].includes(p.color)
               ? p.color
               : 'emerald',
+            is_main: replaceExisting ? idx === mainIndex : false,
             birth_year: p.birthYear || null,
             note: p.note || null,
           };
@@ -1395,6 +1475,7 @@ export function useMedStorage() {
     setActiveProfile,
     addProfile,
     updateProfile,
+    setMainProfile,
     deleteProfile,
     upsertPrescription,
     deletePrescription,

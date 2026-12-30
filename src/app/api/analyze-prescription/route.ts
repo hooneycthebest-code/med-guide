@@ -12,6 +12,115 @@ const CANDIDATE_MODELS = [
 let cachedActiveModel: string | null = null;
 const delay = (ms: number) => new Promise((res) => setTimeout(res, ms));
 
+const VALID_TIMINGS = ['morning', 'lunch', 'dinner', 'bedtime'] as const;
+type ValidTiming = (typeof VALID_TIMINGS)[number];
+
+/**
+ * AI가 인식한 약품별 1일 투여 횟수(dailyFrequency) 및 timings 배열을 정규화합니다.
+ * - 1일 1회: 무조건 ['dinner'] (저녁)
+ * - 1일 2회: 무조건 ['morning', 'dinner'] (아침, 저녁)
+ * - 1일 3회: ['morning', 'lunch', 'dinner']
+ * - 1일 4회: ['morning', 'lunch', 'dinner', 'bedtime']
+ */
+function normalizeMedicationTimings(med: Record<string, unknown>): ValidTiming[] {
+  const rawTimings = Array.isArray(med.timings)
+    ? Array.from(
+        new Set(
+          med.timings.filter(
+            (t): t is ValidTiming =>
+              typeof t === 'string' &&
+              (VALID_TIMINGS as readonly string[]).includes(t)
+          )
+        )
+      )
+    : [];
+
+  const parsedFreq = Number(med.dailyFrequency);
+  const count =
+    Number.isInteger(parsedFreq) && parsedFreq >= 1 && parsedFreq <= 4
+      ? parsedFreq
+      : rawTimings.length;
+
+  if (count === 1) return ['dinner'];
+  if (count === 2) return ['morning', 'dinner'];
+  if (count === 3) return ['morning', 'lunch', 'dinner'];
+  if (count >= 4) return ['morning', 'lunch', 'dinner', 'bedtime'];
+  return ['morning', 'dinner'];
+}
+
+function extractPositiveDays(val: unknown): number | null {
+  if (typeof val === 'number' && Number.isFinite(val)) {
+    const rounded = Math.round(val);
+    return rounded >= 1 && rounded <= 365 ? rounded : null;
+  }
+  if (typeof val === 'string') {
+    const m = val.match(/(\d+)/);
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n >= 1 && n <= 365) return n;
+    }
+  }
+  return null;
+}
+
+function extractDaysFromKoreanText(text: unknown): number | null {
+  if (typeof text !== 'string' || !text.trim()) return null;
+  const m = text.match(/(\d+)\s*(?:일분|일치|일간|일\s*처방|일\s*투약|일\s*복용)/);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isFinite(n) && n >= 1 && n <= 365 ? n : null;
+}
+
+function normalizeParsedAiResponse(mode: string, parsed: unknown): unknown {
+  if (!parsed || typeof parsed !== 'object') return parsed;
+  const obj = parsed as Record<string, unknown>;
+
+  if (mode === 'medication-lookup') {
+    return {
+      ...obj,
+      timings: normalizeMedicationTimings(obj),
+    };
+  }
+
+  const normalizedMeds = Array.isArray(obj.medications)
+    ? obj.medications.map((med) => {
+        if (!med || typeof med !== 'object') return med;
+        const medObj = med as Record<string, unknown>;
+        return {
+          ...medObj,
+          days: extractPositiveDays(medObj.days),
+          timings: normalizeMedicationTimings(medObj),
+        };
+      })
+    : [];
+
+  const headerDays = extractPositiveDays(obj.totalDays);
+  const medDaysList = normalizedMeds
+    .map((m) =>
+      m && typeof m === 'object'
+        ? extractPositiveDays((m as Record<string, unknown>).days)
+        : null
+    )
+    .filter((d): d is number => d !== null);
+  const maxMedDays = medDaysList.length > 0 ? Math.max(...medDaysList) : null;
+  const textDays =
+    extractDaysFromKoreanText(obj.title) ?? extractDaysFromKoreanText(obj.memo);
+
+  let resolvedTotalDays: number | null = null;
+  if (headerDays !== null && maxMedDays !== null) {
+    resolvedTotalDays = Math.max(headerDays, maxMedDays);
+  } else {
+    resolvedTotalDays = headerDays ?? maxMedDays ?? textDays;
+  }
+
+  return {
+    ...obj,
+    totalDays: resolvedTotalDays,
+    totalDaysDetected: resolvedTotalDays !== null,
+    medications: normalizedMeds,
+  };
+}
+
 async function callGeminiWithRetry(
   modelName: string,
   apiKey: string,
@@ -89,7 +198,8 @@ JSON Schema:
   "name": "정확한 약품명 (용량 포함 가능 시 표기)",
   "category": "약물 분류 및 핵심 효능 요약 (예: 소염진통제, 위점막보호제, 혈압강하제, 항생제 등 10자 이내)",
   "dosage": "일반적인 1회 복용량 (예: 1정, 1캡슐, 1포)",
-  "timings": ["morning", "lunch", "dinner"],
+  "dailyFrequency": 2,
+  "timings": ["morning", "dinner"],
   "mealRelation": "after_30m | immediately_after | before_30m | empty_stomach | anytime 중 가장 적절한 값 1개",
   "description": "환자가 이해하기 쉬운 상세 효능·효과 및 복용 안내 (2~3문장, 한국어)",
   "precautions": "복용 시 주의사항, 흔한 부작용 안내 (2~3문장, 한국어)",
@@ -105,7 +215,13 @@ JSON Schema:
     }
   ]
 }
-규칙: avoidConditions에는 이 약의 효능을 저해하거나 부작용을 일으키는 대표적인 피해야 할 조건(술, 담배, 특정 음식·음료, 목욕·사우나·운전, 헌혈·수혈·임신 등)을 중요도 순으로 1~4개 포함하세요. 특별히 해당 사항이 없으면 빈 배열([])로 두세요.
+규칙:
+1. dailyFrequency에는 일반적인 1일 복용 횟수(1, 2, 3, 4 중 숫자)를 넣고, timings는 아래 규칙을 반드시 따르세요:
+   - 1일 1회(dailyFrequency=1)면 무조건 ["dinner"]
+   - 1일 2회(dailyFrequency=2)면 무조건 ["morning", "dinner"]
+   - 1일 3회(dailyFrequency=3)면 ["morning", "lunch", "dinner"]
+   - 1일 4회(dailyFrequency=4)면 ["morning", "lunch", "dinner", "bedtime"]
+2. avoidConditions에는 이 약의 효능을 저해하거나 부작용을 일으키는 대표적인 피해야 할 조건(술, 담배, 특정 음식·음료, 목욕·사우나·운전, 헌혈·수혈·임신 등)을 중요도 순으로 1~4개 포함하세요. 특별히 해당 사항이 없으면 빈 배열([])로 두세요.
 `;
       parts = [{ text: lookupPrompt }];
     } else {
@@ -124,9 +240,17 @@ JSON Schema:
 
 규칙:
 1. 처방일자(prescribedDate)가 이미지에 있으면 YYYY-MM-DD 형식으로 변환하세요. 연도가 생략된 경우 2026년을 기준으로 작성하고, 날짜를 전혀 찾을 수 없으면 빈 문자열("")로 두세요.
-2. 총 투약일수(totalDays)를 숫자로 추출하세요 (예: 3일분 -> 3, 30일분 -> 30). 확인 불가 시 기본값 3으로 설정하세요.
+2. **총 투약일수(totalDays, 몇 일분)**를 매우 주의 깊게 찾으세요:
+   - 약봉투 상단/하단의 "총 투약일수", "투약일수", "조제일수", "복용일수", "N일분", "N일치" 표기를 우선 확인하세요.
+   - 약품 목록 표의 **"투약일수" / "총일수" / "일수"** 열(보통 1회 투약량, 1일 투여횟수 오른쪽에 적힌 숫자)도 약별로 반드시 읽어 각 약품의 days(숫자)에 기록하세요.
+   - 약마다 일수가 다르면 가장 긴 투약일수를 totalDays에 숫자로 넣으세요. (예: 7일분 -> 7, 14일분 -> 14, 30일분 -> 30)
+   - 이미지 어디에도 일수 정보가 전혀 보이지 않을 때만 totalDays를 null로 두세요 (임의로 3을 넣지 마세요).
 3. 약품 목록(medications)의 각 약품에 대해 이미지에 적힌 복약 안내가 있다면 그대로 반영하고, 이미지에 약 이름만 적혀 있더라도 대한민국 의약품 지식을 바탕으로 해당 약의 정확한 효능(category, description)과 복용 주의사항(precautions)을 친절하고 상세하게 채워주세요.
-4. timings 배열에는 ["morning", "lunch", "dinner", "bedtime"] 중 해당하는 값만 넣으세요. (예: 1일 3회면 ["morning", "lunch", "dinner"], 1일 1회 아침이면 ["morning"], 취침전이면 ["bedtime"])
+4. 처방전/약봉투 표에서 **약별로 서로 다른 1일 투여횟수(1일 1회, 1일 2회, 1일 3회 등)**를 각 약 행(row)마다 정확히 구분하여 dailyFrequency(숫자 1~4)로 추출하세요. 그리고 timings 배열은 반드시 아래 고정 규칙을 따르세요:
+   - 1일 1회(dailyFrequency=1)인 약은 아침/취침전 여부와 상관없이 무조건 ["dinner"] (저녁)
+   - 1일 2회(dailyFrequency=2)인 약은 무조건 ["morning", "dinner"] (아침, 저녁)
+   - 1일 3회(dailyFrequency=3)인 약은 ["morning", "lunch", "dinner"] (아침, 점심, 저녁)
+   - 1일 4회(dailyFrequency=4)인 약은 ["morning", "lunch", "dinner", "bedtime"]
 5. mealRelation에는 "after_30m" (식후 30분), "immediately_after" (식직후), "before_30m" (식전 30분), "empty_stomach" (공복), "anytime" (식사 무관) 중 가장 알맞은 1개를 선택하세요.
 6. 약봉투나 처방전에 적힌 환자 성명(patientName)을 추출하세요 ("님", "환자" 같은 호칭은 제외하고 순수 이름만 예: "홍길동"). 가려져 있거나 이름이 보이지 않으면 빈 문자열("")로 두세요.
 7. 약봉투에 인쇄된 알약 사진이나 약품 지식을 바탕으로 각 약의 모양(pillShape), 색상(pillColor), 식별 각인(pillImprint)을 추정해 채워주세요.
@@ -139,13 +263,15 @@ JSON Schema:
   "hospitalName": "병원/의원 이름 (미확인 시 빈 문자열)",
   "pharmacyName": "약국 이름 (미확인 시 빈 문자열)",
   "prescribedDate": "YYYY-MM-DD 또는 빈 문자열",
-  "totalDays": 3,
+  "totalDays": 14,
   "memo": "약봉투에 적힌 전체 복약 특이사항 요약",
   "medications": [
     {
       "name": "약품명",
       "category": "약물 분류/효능 요약 (예: 해열진통제, 항생제, 위장약)",
       "dosage": "1회 투여량 (예: 1정, 1캡슐, 1포)",
+      "dailyFrequency": 3,
+      "days": 14,
       "timings": ["morning", "lunch", "dinner"],
       "mealRelation": "after_30m",
       "description": "이 약이 어떤 증상에 쓰이는 무엇인지 알기 쉽게 설명",
@@ -221,9 +347,14 @@ JSON Schema:
       );
     }
 
+    const normalizedData = normalizeParsedAiResponse(
+      mode === 'medication-lookup' ? 'medication-lookup' : 'image-scan',
+      parsedData
+    );
+
     return NextResponse.json({
       success: true,
-      data: parsedData,
+      data: normalizedData,
       modelUsed,
     });
   } catch (err: unknown) {

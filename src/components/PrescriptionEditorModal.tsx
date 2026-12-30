@@ -570,7 +570,19 @@ export default function PrescriptionEditorModal({
         parsed.prescribedDate && /^\d{4}-\d{2}-\d{2}$/.test(parsed.prescribedDate)
           ? parsed.prescribedDate
           : fallbackDate;
-      const detectedDays = Math.max(1, Number(parsed.totalDays) || fallbackDays);
+      const rawDaysNum =
+        typeof parsed.totalDays === 'number'
+          ? parsed.totalDays
+          : typeof parsed.totalDays === 'string'
+          ? Number((parsed.totalDays.match(/(\d+)/) || [])[1])
+          : NaN;
+      const isDaysDetected =
+        Boolean(parsed.totalDaysDetected) ||
+        (Number.isFinite(rawDaysNum) && rawDaysNum >= 1 && rawDaysNum <= 365);
+      const detectedDays =
+        Number.isFinite(rawDaysNum) && rawDaysNum >= 1 && rawDaysNum <= 365
+          ? Math.round(rawDaysNum)
+          : fallbackDays;
 
       // 처방전 환자 이름 감지 및 프로필 자동 매칭 / 신규 생성 제안
       const rawPatientName =
@@ -689,18 +701,22 @@ export default function PrescriptionEditorModal({
         });
       } else {
         setScanStatusMsg(
-          `AI 분석 완료! 총 ${extractedMedNames.length}개의 약품과 처방 일정을 자동으로 채웠습니다. 내용을 확인 후 저장하세요.`
+          isDaysDetected
+            ? `AI 분석 완료! 약품 ${extractedMedNames.length}종 · ${detectedDays}일분 처방 일정을 자동으로 채웠습니다. 내용을 확인 후 저장하세요.`
+            : `AI 분석 완료! 약품 ${extractedMedNames.length}종을 인식했습니다. 이미지에서 투약일수(몇 일분)가 확인되지 않아 기본 ${detectedDays}일로 설정되었으니 확인해 주세요.`
         );
         setAiCompleteModal({
           kind: 'scan',
           headline: '처방전 AI 읽기가 완료되었습니다!',
           subtext:
-            '인식된 내용을 아래 입력란에 자동으로 채워두었습니다. 약품명과 복용 대상 프로필을 확인한 뒤 [처방 저장]을 눌러주세요.',
+            '인식된 내용을 아래 입력란에 자동으로 채워두었습니다. 약품명·투약일수·복용 대상 프로필을 확인한 뒤 [처방 저장]을 눌러주세요.',
           summaryLines: [
             profileRoutingNote,
             parsed.hospitalName ? `처방 병원: ${parsed.hospitalName}` : '',
             parsed.pharmacyName ? `조제 약국: ${parsed.pharmacyName}` : '',
-            `처방일 · 투약일수: ${detectedDate} (${detectedDays}일분)`,
+            isDaysDetected
+              ? `처방일 · 투약일수: ${detectedDate} (${detectedDays}일분 인식)`
+              : `처방일 · 투약일수: ${detectedDate} (${detectedDays}일 기본값 · 일수 확인 필요)`,
           ].filter(Boolean),
           medNames: extractedMedNames,
         });
