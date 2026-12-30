@@ -3,9 +3,11 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   AlertTriangle,
+  Bell,
   Building2,
   Calendar,
   CalendarCheck,
+  CalendarPlus,
   Camera,
   Check,
   CheckCircle2,
@@ -51,6 +53,8 @@ import {
   TIMING_META,
 } from '@/lib/dateCalc';
 import { extractFamilyIdFromEmail } from '@/lib/familyAuth';
+import { downloadPrescriptionAlarmIcs } from '@/lib/icsExport';
+import AlarmSettingsSection from '@/components/AlarmSettingsSection';
 import AuthScreen from '@/components/AuthScreen';
 import MedicationCalendar from '@/components/MedicationCalendar';
 import MedicationDetailModal from '@/components/MedicationDetailModal';
@@ -168,6 +172,10 @@ export default function MedGuideHomePage() {
     clearIntakeLogsPermanently,
     clearAllDataPermanently,
     importStoreData,
+    alarmSettings,
+    updateAlarmSettings,
+    pushDeviceCount,
+    setPushDeviceCount,
   } = useMedStorage();
 
   const isSampleDataEnabled =
@@ -594,7 +602,27 @@ export default function MedGuideHomePage() {
             </span>
           </button>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('manage');
+                setTimeout(() => {
+                  document
+                    .getElementById('alarm-settings-section')
+                    ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }, 80);
+              }}
+              title="재처방 알람 설정"
+              aria-label="재처방 알람 설정으로 이동"
+              className="relative inline-flex items-center justify-center rounded-full border border-slate-200 bg-slate-50 p-1.5 text-slate-600 hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700 active:scale-95 transition"
+            >
+              <Bell className="h-3.5 w-3.5" />
+              {alarmSettings.enabled && (
+                <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-emerald-500" />
+              )}
+            </button>
+
             <button
               type="button"
               onClick={togglePrivacyMode}
@@ -1845,22 +1873,41 @@ export default function MedGuideHomePage() {
                         {/* 하단 컴팩트 액션 */}
                         <div className="flex flex-wrap items-center gap-2 pt-0.5">
                           {prescription.status === 'active' && !prescription.isHidden && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (
-                                  window.confirm(
-                                    `오늘(${formatKoreanDate(todayStr)}) 재처방을 받으셨나요?\n처방일을 오늘로 갱신하고 ${prescription.totalDays}일 뒤로 다음 방문일을 계산합니다.`
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (
+                                    window.confirm(
+                                      `오늘(${formatKoreanDate(todayStr)}) 재처방을 받으셨나요?\n처방일을 오늘로 갱신하고 ${prescription.totalDays}일 뒤로 다음 방문일을 계산합니다.`
+                                    )
+                                  ) {
+                                    renewPrescriptionToday(prescription.id);
+                                  }
+                                }}
+                                className="flex-1 min-w-[120px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-50 border border-emerald-200 py-2 text-xs font-bold text-emerald-700 hover:bg-emerald-100 transition"
+                              >
+                                <RefreshCw className="h-3.5 w-3.5" />
+                                오늘 재처방 갱신
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  downloadPrescriptionAlarmIcs(
+                                    [prescription],
+                                    store.profiles,
+                                    alarmSettings,
+                                    `medguide-${prescription.prescribedDate}.ics`
                                   )
-                                ) {
-                                  renewPrescriptionToday(prescription.id);
                                 }
-                              }}
-                              className="flex-1 min-w-[125px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-50 border border-emerald-200 py-2 text-xs font-bold text-emerald-700 hover:bg-emerald-100 transition"
-                            >
-                              <RefreshCw className="h-3.5 w-3.5" />
-                              오늘 재처방 갱신
-                            </button>
+                                title="설정된 D-Day·오전 9시 알람을 휴대폰 캘린더에 등록"
+                                className="inline-flex items-center justify-center gap-1 rounded-xl border border-sky-200 bg-sky-50 px-2.5 py-2 text-xs font-bold text-sky-700 hover:bg-sky-100 transition"
+                              >
+                                <CalendarPlus className="h-3.5 w-3.5" />
+                                캘린더 알람
+                              </button>
+                            </>
                           )}
 
                           <button
@@ -1972,6 +2019,19 @@ export default function MedGuideHomePage() {
                 </button>
               </div>
             </section>
+
+            {/* 재처방 알람 설정 (최대 5개, 기본 7·3·1일 전 오전 9시, PWA 푸시 + 캘린더 .ics) */}
+            <AlarmSettingsSection
+              alarmSettings={alarmSettings}
+              pushDeviceCount={pushDeviceCount}
+              activePrescriptions={store.prescriptions.filter(
+                (r) => r.status === 'active' && !r.isHidden
+              )}
+              profiles={store.profiles}
+              isSyncing={isSyncing}
+              onUpdateAlarmSettings={updateAlarmSettings}
+              onPushDeviceCountChange={setPushDeviceCount}
+            />
 
             {/* 가족 프로필 관리 */}
             <section className="rounded-2xl border border-slate-200/80 bg-white p-4 space-y-3 shadow-xs">

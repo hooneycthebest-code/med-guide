@@ -1,0 +1,8 @@
+{
+  "crons": [
+    {
+      "path": "/api/cron/send-alarms?ignoreHour=true",
+      "schedule": "0 0 * * *"
+    }
+  ]
+}

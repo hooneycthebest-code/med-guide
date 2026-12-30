@@ -11,12 +11,13 @@
 ---
 
 ## 2. 현재 상태 요약 (2026-12-30 기준)
-- Stage 0 ~ Stage 7 구현 완료
+- Stage 0 ~ Stage 8 구현 완료
 - Next.js 보안 업그레이드 (`16.4.3` → `16.5.0`) 완료
 - 스마트폰 중심 모바일 퍼스트 UX 개편 및 밝은 건강 회복 테마 적용 완료
 - Supabase PostgreSQL + Auth + RLS 클라우드 연동 및 **가족 공용 아이디 로그인** 구조 전환 완료
 - 알약 모양·색상 시각 구분, 피해야 할 조건 팝업 안내, 화면 가림 모드, 처방·개별 약품 숨김, DB 영구 삭제(2차 안전 확인 팝업) 구현 완료
 - **가족 전체 보기**, **월간 복약 달력**, 복약기간 외 처방 자동 숨김, 재처방 경과 7일 알림 윈도우, 약별 AI 복용횟수·투약일수 인식 강화, 하단 5탭 시인성 개선 완료
+- **재처방 알람 시스템**(최대 5개 커스텀 · 기본 7·3·1일 전 오전 9시 · PWA 웹 푸시 자동 발송 + 휴대폰 캘린더 `.ics` 알람 등록) 구현 완료
 - GitHub `main` 푸시 및 Vercel PROD 배포 반영
 
 ---
@@ -83,6 +84,16 @@
 - **AI 처방전·약봉투 인식 정밀화** (`src/app/api/analyze-prescription/route.ts`, `src/components/PrescriptionEditorModal.tsx`):
   - 약품별 1일 투여 횟수(`dailyFrequency`) 개별 추출 + 서버 후처리 고정 매핑 (**1일 1회 → 무조건 저녁**, **1일 2회 → 무조건 아침·저녁**, **1일 3회 → 아침·점심·저녁**)
   - 약봉투 상단 표기 및 약품 표의 `투약일수/일수` 열까지 종합 추출해 **몇 일분(`totalDays`)** 인식 정확도 강화 및 완료 팝업 안내 보강
+
+### Stage 8: 재처방 알람 시스템 (PWA 웹 푸시 + 캘린더 `.ics` 알람 등록) (`2026-12-30`, `feat/2026-12-30`)
+- **Supabase 알람·푸시 스키마**:
+  - 마이그레이션 `add_alarm_settings_and_push_subscriptions` 적용: `alarm_settings`(최대 5개 D-Day 배열·기본 `[7,3,1]`·오전 9시 기준), `push_subscriptions`(다중 기기 구독), `alarm_dispatch_logs`(중복 발송 방지) 및 본인 계정 전용 RLS 정책 적용
+- **PWA & 웹 푸시 자동 발송**:
+  - `src/app/manifest.ts`, `public/sw.js`, `public/icons/icon-192.png`·`icon-512.png`, `src/app/layout.tsx` Apple Web App 메타데이터 적용
+  - `web-push`(VAPID) 연동: `/api/push/subscribe`, `/api/push/test`(즉시 테스트 푸시), `/api/cron/send-alarms` + `vercel.json` 매일 오전 9시 KST(`0 0 * * *` UTC) 자동 발송 크론 구성
+- **캘린더(`.ics`) 알람 & UI**:
+  - `src/lib/icsExport.ts`: 사용자 지정 최대 5개 D-Day·오전 9시 기준 `VALARM`이 포함된 RFC 5545 `.ics` 생성 (전체 처방 일괄 저장 + 처방별 개별 `캘린더 알람` 버튼)
+  - `src/components/AlarmSettingsSection.tsx` 및 상단 헤더 종(🔔) 바로가기 버튼 연동
 
 ---
 

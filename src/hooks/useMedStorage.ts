@@ -3,9 +3,12 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import type { User } from '@supabase/supabase-js';
 import {
+  AlarmSettings,
   AvoidCondition,
+  DEFAULT_ALARM_SETTINGS,
   IntakeChecklistMap,
   IntakeTiming,
+  MAX_ALARM_SLOTS,
   MealRelation,
   MedGuideStoreData,
   MedicationItem,
@@ -131,39 +134,81 @@ export function useMedStorage() {
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [hasLegacyLocalData, setHasLegacyLocalData] = useState(false);
+  const [alarmSettings, setAlarmSettings] = useState<AlarmSettings>(
+    DEFAULT_ALARM_SETTINGS
+  );
+  const [pushDeviceCount, setPushDeviceCount] = useState<number>(0);
   const loadedUserIdRef = useRef<string | null>(null);
 
   const fetchUserData = useCallback(async (userId: string) => {
     const supabase = createClient();
     setSyncError(null);
 
-    const [profilesRes, prescriptionsRes, medicationsRes, logsRes] =
-      await Promise.all([
-        supabase
-          .from('profiles')
-          .select('*')
-          .eq('user_id', userId)
-          .order('created_at', { ascending: true }),
-        supabase
-          .from('prescriptions')
-          .select('*')
-          .eq('user_id', userId)
-          .order('created_at', { ascending: false }),
-        supabase
-          .from('medications')
-          .select('*')
-          .eq('user_id', userId)
-          .order('sort_order', { ascending: true }),
-        supabase
-          .from('intake_logs')
-          .select('*')
-          .eq('user_id', userId),
-      ]);
+    const [
+      profilesRes,
+      prescriptionsRes,
+      medicationsRes,
+      logsRes,
+      alarmRes,
+      pushSubRes,
+    ] = await Promise.all([
+      supabase
+        .from('profiles')
+        .select('*')
+        .eq('user_id', userId)
+        .order('created_at', { ascending: true }),
+      supabase
+        .from('prescriptions')
+        .select('*')
+        .eq('user_id', userId)
+        .order('created_at', { ascending: false }),
+      supabase
+        .from('medications')
+        .select('*')
+        .eq('user_id', userId)
+        .order('sort_order', { ascending: true }),
+      supabase.from('intake_logs').select('*').eq('user_id', userId),
+      supabase
+        .from('alarm_settings')
+        .select('*')
+        .eq('user_id', userId)
+        .maybeSingle(),
+      supabase
+        .from('push_subscriptions')
+        .select('id', { count: 'exact', head: true })
+        .eq('user_id', userId),
+    ]);
 
     if (profilesRes.error) throw profilesRes.error;
     if (prescriptionsRes.error) throw prescriptionsRes.error;
     if (medicationsRes.error) throw medicationsRes.error;
     if (logsRes.error) throw logsRes.error;
+
+    if (!alarmRes.error && alarmRes.data) {
+      const cleanedDays = Array.from(
+        new Set(
+          (alarmRes.data.days_before ?? [7, 3, 1])
+            .map((d) => Math.round(Number(d)))
+            .filter((d) => Number.isFinite(d) && d >= 0 && d <= 90)
+        )
+      )
+        .sort((a, b) => b - a)
+        .slice(0, MAX_ALARM_SLOTS);
+      setAlarmSettings({
+        enabled: Boolean(alarmRes.data.enabled),
+        notifyHour: Number.isInteger(alarmRes.data.notify_hour)
+          ? alarmRes.data.notify_hour
+          : 9,
+        notifyMinute: Number.isInteger(alarmRes.data.notify_minute)
+          ? alarmRes.data.notify_minute
+          : 0,
+        daysBefore: cleanedDays.length > 0 ? cleanedDays : [7, 3, 1],
+      });
+    } else {
+      setAlarmSettings(DEFAULT_ALARM_SETTINGS);
+    }
+
+    setPushDeviceCount(!pushSubRes.error ? pushSubRes.count ?? 0 : 0);
 
     let profileRows = profilesRes.data ?? [];
 
@@ -1454,6 +1499,62 @@ export function useMedStorage() {
     }
   }, [user, fetchUserData]);
 
+  const updateAlarmSettings = useCallback(
+    async (next: AlarmSettings): Promise<boolean> => {
+      if (!user) return false;
+      const sanitizedDays = Array.from(
+        new Set(
+          (next.daysBefore ?? [7, 3, 1])
+            .map((d) => Math.round(Number(d)))
+            .filter((d) => Number.isFinite(d) && d >= 0 && d <= 90)
+        )
+      )
+        .sort((a, b) => b - a)
+        .slice(0, MAX_ALARM_SLOTS);
+
+      const normalized: AlarmSettings = {
+        enabled: Boolean(next.enabled),
+        notifyHour: Math.min(23, Math.max(0, Math.round(next.notifyHour ?? 9))),
+        notifyMinute: Math.min(
+          59,
+          Math.max(0, Math.round(next.notifyMinute ?? 0))
+        ),
+        daysBefore: sanitizedDays,
+      };
+
+      const prevSnapshot = alarmSettings;
+      setAlarmSettings(normalized);
+      setIsSyncing(true);
+      setSyncError(null);
+
+      try {
+        const supabase = createClient();
+        const { error } = await supabase.from('alarm_settings').upsert(
+          {
+            user_id: user.id,
+            enabled: normalized.enabled,
+            notify_hour: normalized.notifyHour,
+            notify_minute: normalized.notifyMinute,
+            days_before: normalized.daysBefore,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'user_id' }
+        );
+        if (error) throw error;
+        return true;
+      } catch (err: unknown) {
+        setAlarmSettings(prevSnapshot);
+        setSyncError(
+          err instanceof Error ? err.message : '알람 설정 저장에 실패했습니다.'
+        );
+        return false;
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    [user, alarmSettings]
+  );
+
   const signOut = useCallback(async () => {
     const supabase = createClient();
     await supabase.auth.signOut();
@@ -1490,5 +1591,9 @@ export function useMedStorage() {
     clearIntakeLogsPermanently,
     clearAllDataPermanently,
     importStoreData,
+    alarmSettings,
+    updateAlarmSettings,
+    pushDeviceCount,
+    setPushDeviceCount,
   };
 }

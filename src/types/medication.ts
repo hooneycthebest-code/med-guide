@@ -90,6 +90,22 @@ export interface Prescription {
 // key 형식: `${date}__${prescriptionId}__${medicationId}__${timing}`
 export type IntakeChecklistMap = Record<string, boolean>;
 
+export interface AlarmSettings {
+  enabled: boolean;
+  notifyHour: number;   // 0 ~ 23 (기본 9 = 오전 9시)
+  notifyMinute: number; // 0 ~ 59 (기본 0)
+  daysBefore: number[]; // 최대 5개 (기본 [7, 3, 1])
+}
+
+export const DEFAULT_ALARM_SETTINGS: AlarmSettings = {
+  enabled: true,
+  notifyHour: 9,
+  notifyMinute: 0,
+  daysBefore: [7, 3, 1],
+};
+
+export const MAX_ALARM_SLOTS = 5;
+
 export interface MedGuideStoreData {
   profiles: Profile[];
   activeProfileId: string;

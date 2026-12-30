@@ -12,6 +12,107 @@ export type Database = {
   };
   public: {
     Tables: {
+      alarm_dispatch_logs: {
+        Row: {
+          days_before: number;
+          id: string;
+          prescription_id: string;
+          sent_at: string;
+          target_date: string;
+          user_id: string;
+        };
+        Insert: {
+          days_before: number;
+          id?: string;
+          prescription_id: string;
+          sent_at?: string;
+          target_date: string;
+          user_id: string;
+        };
+        Update: {
+          days_before?: number;
+          id?: string;
+          prescription_id?: string;
+          sent_at?: string;
+          target_date?: string;
+          user_id?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: 'alarm_dispatch_logs_prescription_id_fkey';
+            columns: ['prescription_id'];
+            isOneToOne: false;
+            referencedRelation: 'prescriptions';
+            referencedColumns: ['id'];
+          },
+        ];
+      };
+      alarm_settings: {
+        Row: {
+          created_at: string;
+          days_before: number[];
+          enabled: boolean;
+          id: string;
+          notify_hour: number;
+          notify_minute: number;
+          updated_at: string;
+          user_id: string;
+        };
+        Insert: {
+          created_at?: string;
+          days_before?: number[];
+          enabled?: boolean;
+          id?: string;
+          notify_hour?: number;
+          notify_minute?: number;
+          updated_at?: string;
+          user_id: string;
+        };
+        Update: {
+          created_at?: string;
+          days_before?: number[];
+          enabled?: boolean;
+          id?: string;
+          notify_hour?: number;
+          notify_minute?: number;
+          updated_at?: string;
+          user_id?: string;
+        };
+        Relationships: [];
+      };
+      push_subscriptions: {
+        Row: {
+          auth: string;
+          created_at: string;
+          device_label: string;
+          endpoint: string;
+          id: string;
+          p256dh: string;
+          updated_at: string;
+          user_id: string;
+        };
+        Insert: {
+          auth: string;
+          created_at?: string;
+          device_label?: string;
+          endpoint: string;
+          id?: string;
+          p256dh: string;
+          updated_at?: string;
+          user_id: string;
+        };
+        Update: {
+          auth?: string;
+          created_at?: string;
+          device_label?: string;
+          endpoint?: string;
+          id?: string;
+          p256dh?: string;
+          updated_at?: string;
+          user_id?: string;
+        };
+        Relationships: [];
+      };
       intake_logs: {
         Row: {
           checked_at: string;
